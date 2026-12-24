@@ -1,35 +1,43 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isDate } from "./dates.ts";
 import { all, transaction, type Payment } from "./db.ts";
 import { draftMessages } from "./messages.ts";
 import { parseRupees } from "./money.ts";
 import { settle } from "./settle.ts";
 
 const HEADER = "date,utr,amount,payer";
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-function parseRow(line: string, through: string): Omit<Payment, "invoice_ref"> {
-  const cells = line.split(",").map((cell) => cell.trim());
-  if (cells.length !== 4 || cells.some((cell) => !cell)) throw new Error(`Bad statement row: "${line}"`);
-  const [date, utr, amount, payer] = cells as [string, string, string, string];
-  if (!DATE.test(date) || date > through) throw new Error(`Bad date, or later than ${through}: "${line}"`);
-  return { date, utr, amount: parseRupees(amount), payer };
+type Row = Omit<Payment, "invoice_ref"> & { line: number };
+
+/** Errors name the line, never its contents, because a statement is private. */
+function parseRow(text: string, line: number, through: string): Row {
+  const cells = text.split(",").map((cell) => cell.trim());
+  if (cells.length !== 4 || cells.some((cell) => !cell)) throw new Error(`Line ${line}: needs a date, utr, amount without commas, and payer.`);
+  const [date, utr, amountText, payer] = cells as [string, string, string, string];
+  if (!isDate(date)) throw new Error(`Line ${line}: the date is not a real date written as YYYY-MM-DD.`);
+  if (date > through) throw new Error(`Line ${line}: the date is after ${through}.`);
+  if (!/^\d+(\.\d{1,2})?$/.test(amountText)) throw new Error(`Line ${line}: the amount must be plain rupees, such as 42800 or 42800.50.`);
+  const amount = parseRupees(amountText);
+  if (amount === 0) throw new Error(`Line ${line}: the amount is zero.`);
+  return { line, date, utr, amount, payer };
 }
 
 /** Imports a bank statement that is complete up to `through`, then re-judges open claims. */
 export function importStatement(db: DatabaseSync, csv: string, through: string): void {
   const [header, ...lines] = csv.trim().split(/\r?\n/);
   if (header !== HEADER) throw new Error(`The first line must be: ${HEADER}`);
-  if (!DATE.test(through)) throw new Error("Give the date the statement is complete up to.");
+  if (!lines.length) throw new Error("The statement has no payments, so it cannot show what arrived.");
+  if (!isDate(through)) throw new Error("Give the date the statement is complete up to.");
   const [covered] = all<{ through: string }>(db, "SELECT through FROM coverage");
   if (covered && through < covered.through) throw new Error(`Statements already cover up to ${covered.through}.`);
-  const rows = lines.map((line) => parseRow(line, through));
+  const rows = lines.map((text, index) => parseRow(text, index + 2, through));
 
   transaction(db, () => {
     for (const row of rows) {
       const [known] = all<Payment>(db, "SELECT * FROM payments WHERE utr = ?", row.utr);
       if (!known) db.prepare("INSERT INTO payments (utr, date, amount, payer) VALUES (?, ?, ?, ?)").run(row.utr, row.date, row.amount, row.payer);
       else if (known.date !== row.date || known.amount !== row.amount || known.payer !== row.payer)
-        throw new Error(`Reference ${row.utr} appears twice with different details.`);
+        throw new Error(`Line ${row.line}: this reference was already imported with different details.`);
     }
     db.prepare("INSERT INTO coverage (id, through) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET through = excluded.through").run(through);
     settle(db);
