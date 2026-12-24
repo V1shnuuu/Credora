@@ -1,0 +1,6 @@
+[
+  { "ref": "INV-101", "buyer": "Meenakshi Textiles", "total": 42800, "credit": 0, "due": "2026-12-05" },
+  { "ref": "INV-102", "buyer": "Meenakshi Textiles", "total": 18500, "credit": 0, "due": "2026-12-12" },
+  { "ref": "INV-201", "buyer": "Harbor Hardware", "total": 65000, "credit": 5000, "due": "2026-12-08" },
+  { "ref": "INV-301", "buyer": "Nilgiri Foods", "total": 27350, "credit": 0, "due": "2026-12-15" }
+]

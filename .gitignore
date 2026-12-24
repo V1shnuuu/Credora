@@ -1,0 +1,6 @@
+node_modules/
+.next/
+credora.db
+.env*
+*.tsbuildinfo
+next-env.d.ts
