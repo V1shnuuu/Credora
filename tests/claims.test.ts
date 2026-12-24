@@ -84,6 +84,87 @@ test("a message can be decided only once", () => {
   assert.throws(() => decideMessage(db, 1, "rejected"));
 });
 
+test("a stated amount is checked even when the reference is already matched", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  assert.equal(record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002", amount: 4_000_000 }).verdict, "contradicted");
+  assert.equal(record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002", amount: 4_280_000 }).verdict, "proven");
+  assert.equal(balance(db, "INV-101"), 0);
+});
+
+test("a part payment proves only its own amount", () => {
+  const db = fresh();
+  assert.equal(record(db, "Nilgiri Foods", { invoice_ref: "INV-301", utr: "UTR7003", amount: 1_200_000 }).verdict, "proven");
+  assert.equal(balance(db, "INV-301"), 1_535_000);
+});
+
+test("a promised payment above the balance goes to the owner", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { type: "promise", invoice_ref: "INV-102", amount: 9_999_900, date: "2026-12-30" });
+  importStatement(db, "date,utr,amount,payer\n2026-12-26,UTR8,99999,Meenakshi Textiles", "2026-12-31");
+  assert.equal(verdict(db), "escalated");
+  assert.equal(balance(db, "INV-102"), 1_850_000);
+});
+
+test("two payments that both fit a promise go to the owner", () => {
+  const db = fresh();
+  record(db, "Harbor Hardware", { type: "promise", invoice_ref: "INV-201", amount: 2_000_000, date: "2026-12-30" });
+  importStatement(db, "date,utr,amount,payer\n2026-12-26,UTR8,20000,Harbor Hardware\n2026-12-27,UTR9,20000,Harbor Hardware", "2026-12-31");
+  assert.equal(verdict(db), "escalated");
+  assert.equal(balance(db, "INV-201"), 6_000_000);
+});
+
+test("one payment that fits promises on two invoices sends both to the owner", () => {
+  const db = fresh();
+  for (const ref of ["INV-101", "INV-102"]) record(db, "Meenakshi Textiles", { type: "promise", invoice_ref: ref, amount: 1_000_000, date: "2026-12-30" });
+  importStatement(db, "date,utr,amount,payer\n2026-12-26,UTR8,10000,Meenakshi Textiles", "2026-12-31");
+  assert.deepEqual(all<Claim>(db, "SELECT * FROM claims").map((claim) => claim.verdict), ["escalated", "escalated"]);
+});
+
+test("a promise on a paid invoice goes to the owner", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  assert.equal(record(db, "Meenakshi Textiles", { type: "promise", invoice_ref: "INV-101", date: "2026-12-30" }).verdict, "escalated");
+});
+
+const bodies = (db: ReturnType<typeof fresh>) => all<Message>(db, "SELECT * FROM messages ORDER BY claim_id, id").map((message) => message.body);
+
+test("pending drafts follow the balance and a replaced draft cannot be approved", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101" });
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002", amount: 4_000_000 });
+  const [asked, mismatch] = all<Message>(db, "SELECT * FROM messages ORDER BY claim_id");
+  decideMessage(db, asked!.id, "sent");
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  assert.match(bodies(db)[0]!, /send the bank reference/); // decided, so untouched
+  assert.equal(bodies(db)[1], "Invoice INV-101 has no balance due. Thank you.");
+  assert.throws(() => decideMessage(db, mismatch!.id, "sent"));
+});
+
+test("a late payment is not described as missing", () => {
+  const db = fresh();
+  record(db, "Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-25" });
+  importStatement(db, later, "2026-12-31");
+  assert.equal(verdict(db), "contradicted");
+  assert.match(bodies(db)[0]!, /₹27,350 arrived on 2026-12-26/);
+});
+
+test("importing the same statement again changes nothing", () => {
+  const db = fresh();
+  record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR7005" });
+  const state = () => JSON.stringify([all(db, "SELECT * FROM claims"), all(db, "SELECT * FROM messages"), all(db, "SELECT * FROM payments")]);
+  importStatement(db, later, "2026-12-31");
+  const before = state();
+  importStatement(db, later, "2026-12-31");
+  assert.equal(state(), before);
+});
+
+test("a claim on another buyer's invoice records nothing", () => {
+  const db = fresh();
+  assert.throws(() => record(db, "Harbor Hardware", { invoice_ref: "INV-101" }));
+  assert.equal(all(db, "SELECT * FROM replies").length, 0);
+});
+
 test("a statement with a bad row changes nothing", () => {
   const db = fresh();
   assert.throws(() => importStatement(db, "date,utr,amount,payer\n2026-12-25,UTR9,1,A\n2026-12-25,UTR7002,1,A", "2026-12-31"));
