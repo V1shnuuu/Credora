@@ -131,7 +131,7 @@ Matching words cannot prove what a buyer meant, so claim types and invoice choic
 You need Node 22.18 or later, a Claude API key and Future AGI keys.
 
 ```bash
-git clone --single-branch --branch claude/loving-allen-gj8h3m https://github.com/V1shnuuu/Credora.git
+git clone https://github.com/V1shnuuu/Credora.git
 cd Credora
 npm ci
 npm run seed
