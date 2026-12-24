@@ -1,33 +1,47 @@
 "use server";
 
-import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
 import { decideMessage } from "../lib/messages.ts";
 import { handleReply } from "../lib/reply.ts";
 import { claude, db } from "../lib/server.ts";
 import { importStatement } from "../lib/statement.ts";
 
-/** Runs one action and shows its error on the page, because production Next.js hides thrown messages. */
-async function show(work: () => unknown): Promise<never> {
-  let target = "/";
+export type Result = { error: string | null };
+
+/** Runs one action and returns its error to the form, because production Next.js hides thrown messages. */
+async function attempt(work: () => unknown): Promise<Result> {
+  let error: string | null = null;
   try {
     await work();
-  } catch (error) {
-    console.error(error);
-    target = "/?error=" + encodeURIComponent(error instanceof Error ? error.message : String(error));
+  } catch (thrown) {
+    error = thrown instanceof Error ? thrown.message : String(thrown);
   }
-  redirect(target);
+  revalidatePath("/");
+  return { error };
 }
 
-const field = (form: FormData, name: string) => String(form.get(name));
-
-export async function addReply(form: FormData) {
-  await show(() => handleReply(claude(), db(), { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received") }));
+function field(form: FormData, name: string): string {
+  const value = form.get(name);
+  if (typeof value !== "string") throw new Error(`Missing field: ${name}`);
+  return value;
 }
 
-export async function addStatement(form: FormData) {
-  await show(async () => importStatement(db(), await (form.get("file") as File).text(), field(form, "through")));
+export async function addReply(form: FormData): Promise<Result> {
+  return attempt(() => handleReply(claude(), db(), { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received") }));
 }
 
-export async function decide(form: FormData) {
-  await show(() => decideMessage(db(), Number(field(form, "id")), field(form, "status") === "sent" ? "sent" : "rejected"));
+export async function addStatement(form: FormData): Promise<Result> {
+  return attempt(async () => {
+    const file = form.get("file");
+    if (!(file instanceof File)) throw new Error("Choose a CSV file.");
+    importStatement(db(), await file.text(), field(form, "through"));
+  });
+}
+
+export async function decide(form: FormData): Promise<Result> {
+  return attempt(() => {
+    const status = field(form, "status");
+    if (status !== "sent" && status !== "rejected") throw new Error("Choose approve or reject.");
+    decideMessage(db(), Number(field(form, "id")), status);
+  });
 }

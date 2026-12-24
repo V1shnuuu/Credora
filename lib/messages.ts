@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { all, balance, one, type Claim, type Message } from "./db.ts";
+import { all, balance, type Claim, type Message } from "./db.ts";
 import { formatRupees } from "./money.ts";
 import { latePayment } from "./settle.ts";
 
@@ -51,5 +51,6 @@ export function draftMessages(db: DatabaseSync): void {
 }
 
 export function decideMessage(db: DatabaseSync, id: number, status: "sent" | "rejected"): void {
-  one(db, "UPDATE messages SET status = ? WHERE id = ? AND status = 'pending' RETURNING id", status, id);
+  const { changes } = db.prepare("UPDATE messages SET status = ? WHERE id = ? AND status = 'pending'").run(status, id);
+  if (!changes) throw new Error("That draft was already decided or has been replaced. Nothing was approved. Check the current one.");
 }
