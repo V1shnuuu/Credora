@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type Anthropic from "@anthropic-ai/sdk";
+import { trace } from "@opentelemetry/api";
 import { checkClaim, type ExtractedClaim } from "../lib/agent.ts";
 import { all, balance, openDb, type Claim, type Message } from "../lib/db.ts";
 import { resolveDate } from "../lib/dates.ts";
@@ -184,25 +185,26 @@ test("claims that are not in the reply are rejected", () => {
 
 /** Stands in for Claude so the loop can be tested without a key. */
 function scripted(...turns: { stop_reason: string; content: unknown[] }[]) {
-  return { messages: { create: async () => turns.shift() } } as unknown as Anthropic;
+  const client = { messages: { create: async () => turns.shift() } } as unknown as Anthropic;
+  return { client, tracer: trace.getTracer("test") };
 }
 const call = (name: string, input: object) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id: name, name, input }] });
 
 test("the agent loop records a checked claim", async () => {
   const db = fresh();
-  const client = scripted(
+  const agent = scripted(
     call("list_invoices", {}),
     call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
     { stop_reason: "end_turn", content: [] },
   );
-  await handleReply(client, db, { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24" });
+  await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24" });
   assert.equal(verdict(db), "proven");
 });
 
 test("an invented reference stops the run and records nothing", async () => {
   const db = fresh();
-  const client = scripted(call("list_invoices", {}), call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }));
-  await assert.rejects(handleReply(client, db, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /Not in the reply/);
+  const agent = scripted(call("list_invoices", {}), call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }));
+  await assert.rejects(handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /Not in the reply/);
   assert.equal(all(db, "SELECT * FROM replies").length, 0);
 });
 
@@ -210,19 +212,19 @@ test("a claim recorded before the invoices were seen stops the run", async () =>
   const paid = { type: "paid", invoice_ref: "INV-101", quote: "Paid", utr: null, amount_text: null, date_text: null };
   const both = { stop_reason: "tool_use", content: [...call("list_invoices", {}).content, ...call("record_claim", paid).content] };
   for (const turn of [call("record_claim", paid), both])
-    await assert.rejects(handleReply(scripted(turn), fresh(), { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /before it had seen/);
-  await assert.rejects(handleReply(scripted(call("mark_paid", {})), fresh(), { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /unknown tool/);
+    await assert.rejects(handleReply(scripted(turn), fresh, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /before it had seen/);
+  await assert.rejects(handleReply(scripted(call("mark_paid", {})), fresh, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /unknown tool/);
 });
 
 test("one bad claim keeps the good claim in the same reply out", async () => {
   const db = fresh();
   const text = "Paid INV-101 with UTR7002. INV-102 will go on 29 Dec.";
-  const client = scripted(
+  const agent = scripted(
     call("list_invoices", {}),
     call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid INV-101 with UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
     call("record_claim", { type: "promise", invoice_ref: "INV-102", quote: "INV-102 will go on 30 Dec", utr: null, amount_text: null, date_text: "30 Dec" }),
   );
-  await assert.rejects(handleReply(client, db, { buyer: "Meenakshi Textiles", text, received: "2026-12-24" }), /Not in the reply/);
+  await assert.rejects(handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text, received: "2026-12-24" }), /Not in the reply/);
   assert.equal(balance(db, "INV-101"), 4_280_000);
 });
 

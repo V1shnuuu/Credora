@@ -1,2 +1,2 @@
-const config = { serverExternalPackages: ["@traceai/fi-core"] };
+const config = { serverExternalPackages: ["@traceai/fi-core", "libsql"] };
 export default config;

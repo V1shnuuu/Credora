@@ -134,17 +134,29 @@ You need Node 22.18 or later, a Claude API key and Future AGI keys.
 git clone https://github.com/V1shnuuu/Credora.git
 cd Credora
 npm ci
-npm run seed
+export DATABASE_URL=credora.db
+export APP_PASSWORD=choose-one
 export ANTHROPIC_API_KEY=your-key
 export FI_API_KEY=your-key
 export FI_SECRET_KEY=your-key
+npm run seed
 npm run build
 npm start
 ```
 
-Open http://localhost:3000. **`npm run seed` deletes `credora.db`** and creates it again with four fictional invoices and one bank statement.
+Open http://localhost:3000. The browser asks for the password; any user name works. **`npm run seed` erases the database in `DATABASE_URL`** and loads four fictional invoices and one bank statement.
 
 To see an open claim settle: enter the reply `Paid INV-201 this morning, UTR7005` for Harbor Hardware, received 2026-12-24. Then upload `data/statement-2.csv` as complete up to 2026-12-31.
+
+### Deploy on Vercel
+
+Vercel does not keep local files, so the ledger lives in [Turso](https://turso.tech), which is hosted SQLite.
+
+1. Create a Turso database in Mumbai. Copy its URL and create a token.
+2. On your computer, set `DATABASE_URL` and `DATABASE_AUTH_TOKEN` to those values and run `npm run seed`. Run it again to reset the demo.
+3. In Vercel, import this repository and add `DATABASE_URL`, `DATABASE_AUTH_TOKEN`, `APP_PASSWORD`, `ANTHROPIC_API_KEY`, `FI_API_KEY` and `FI_SECRET_KEY` before deploying.
+
+Use a long random password and set a spend limit on the Claude key.
 
 ### Bank statement format
 
@@ -179,15 +191,16 @@ Sends the 30 replies in `data/replies.json` to Claude and reports, each out of 3
 | `lib/messages.ts` | Reply templates and the owner's decision |
 | `lib/statement.ts` | Bank statement import |
 | `lib/tracing.ts` | Future AGI tracing |
+| `proxy.ts` | The shared password |
 | `app/` | The one screen |
 
 ## Stack
 
-TypeScript, Next.js, SQLite, Claude API (`claude-opus-5-6`), Future AGI.
+TypeScript, Next.js, SQLite (libSQL, hosted on Turso), Claude API (`claude-opus-5-6`), Future AGI.
 
 ## Limits
 
-- One owner on one computer. There is no login, so do not host it publicly.
+- One shared password and one shared ledger. Everyone who has the password sees and changes the same data, so use fictional data only.
 - Approval is simulated. No message is sent.
 - A backdated reply is judged against today's balance, not the balance on that day.
 - Settled verdicts are history and are not reopened by later statements.

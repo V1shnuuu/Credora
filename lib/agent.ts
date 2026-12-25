@@ -1,10 +1,10 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { SpanStatusCode, trace } from "@opentelemetry/api";
-import type { DatabaseSync } from "node:sqlite";
+import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
 import { isDate, resolveDate } from "./dates.ts";
-import { all, balance, type ClaimType, type Invoice } from "./db.ts";
+import { all, balance, type ClaimType, type Db, type Invoice } from "./db.ts";
 import { parseRupees } from "./money.ts";
 
+export type Agent = { client: Anthropic; tracer: Tracer };
 export type Reply = { buyer: string; text: string; received: string };
 export type ExtractedClaim = {
   type: ClaimType;
@@ -81,14 +81,14 @@ export function checkClaim(input: ClaimInput, reply: Reply, refs: string[]): Ext
 }
 
 /** Runs the agent loop over one reply. Throws if any step is wrong, so nothing partial is recorded. */
-export async function extractClaims(client: Anthropic, db: DatabaseSync, reply: Reply): Promise<ExtractedClaim[]> {
+export async function extractClaims({ client, tracer }: Agent, db: Db, reply: Reply): Promise<ExtractedClaim[]> {
   if (!reply.text.trim()) throw new Error("The reply is empty.");
   if (!isDate(reply.received)) throw new Error("Give the date the reply was received.");
   const invoices = all<Invoice>(db, "SELECT * FROM invoices WHERE buyer = ? ORDER BY ref", reply.buyer);
   if (!invoices.length) throw new Error(`No invoices for buyer: ${reply.buyer}`);
   const listed = JSON.stringify(invoices.map(({ ref, due }) => ({ ref, due, balance_rupees: balance(db, ref) / 100 })));
 
-  return trace.getTracer("credora").startActiveSpan("read_reply", async (span) => {
+  return tracer.startActiveSpan("read_reply", async (span) => {
     try {
       const claims: ExtractedClaim[] = [];
       let sawInvoices = false;

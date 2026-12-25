@@ -1,17 +1,16 @@
-import type { DatabaseSync } from "node:sqlite";
-import { all, openDb } from "./db.ts";
-import { tracedClient } from "./tracing.ts";
+import { all, openConfiguredDb, type Db } from "./db.ts";
+import { tracedAgent } from "./tracing.ts";
 
-let database: DatabaseSync | undefined;
-let traced: ReturnType<typeof tracedClient> | undefined;
+let shared: ReturnType<typeof tracedAgent> | undefined;
 
-export function db(): DatabaseSync {
-  database ??= openDb("credora.db");
-  if (!all(database, "SELECT 1 FROM invoices LIMIT 1").length) throw new Error("No invoices. Run: npm run seed");
-  return database;
+/** Opens a connection for one request, because Vercel can pause the app between requests. */
+export function db(): Db {
+  const store = openConfiguredDb();
+  if (!all(store, "SELECT name FROM sqlite_master WHERE name = 'invoices'").length) throw new Error("The database is empty. Run: npm run seed");
+  return store;
 }
 
-export function claude() {
-  traced ??= tracedClient();
-  return traced.client;
+export function agent() {
+  shared ??= tracedAgent();
+  return shared;
 }

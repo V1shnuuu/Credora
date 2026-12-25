@@ -1,9 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { decideMessage } from "../lib/messages.ts";
 import { handleReply } from "../lib/reply.ts";
-import { claude, db } from "../lib/server.ts";
+import { agent, db } from "../lib/server.ts";
 import { importStatement } from "../lib/statement.ts";
 
 export type Result = { error: string | null };
@@ -27,7 +28,12 @@ function field(form: FormData, name: string): string {
 }
 
 export async function addReply(form: FormData): Promise<Result> {
-  return attempt(() => handleReply(claude(), db(), { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received") }));
+  return attempt(() => {
+    const traced = agent();
+    // Vercel can pause the app once it has answered, so the traces are sent before that.
+    after(() => traced.provider.forceFlush());
+    return handleReply(traced, db, { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received") });
+  });
 }
 
 export async function addStatement(form: FormData): Promise<Result> {

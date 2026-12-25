@@ -1,6 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
 import { isDate } from "./dates.ts";
-import { all, transaction, type Payment } from "./db.ts";
+import { all, transaction, type Db, type Payment } from "./db.ts";
 import { draftMessages } from "./messages.ts";
 import { parseRupees } from "./money.ts";
 import { settle } from "./settle.ts";
@@ -23,7 +22,7 @@ function parseRow(text: string, line: number, through: string): Row {
 }
 
 /** Imports a bank statement that is complete up to `through`, then re-judges open claims. */
-export function importStatement(db: DatabaseSync, csv: string, through: string): void {
+export function importStatement(db: Db, csv: string, through: string): void {
   const [header, ...lines] = csv.trim().split(/\r?\n/);
   if (header !== HEADER) throw new Error(`The first line must be: ${HEADER}`);
   if (!lines.length) throw new Error("The statement has no payments, so it cannot show what arrived.");

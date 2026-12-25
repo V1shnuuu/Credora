@@ -20,6 +20,7 @@
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/context-async-hooks": "^3.2.0",
     "@traceai/fi-core": "^1.4.2",
+    "libsql": "^0.5.29",
     "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { all, type ClaimType, type Message, type Verdict } from "../lib/db.ts";
+import { all, type ClaimType, type Db, type Message, type Verdict } from "../lib/db.ts";
 import { formatRupees } from "../lib/money.ts";
 import { db } from "../lib/server.ts";
 import { claimDetail, countVerdicts, listClaims, listInvoices } from "../lib/view.ts";
 import { DecideForm, ReplyForm, StatementForm } from "./forms.tsx";
 
 export const dynamic = "force-dynamic";
+/** Seconds. Checking one reply takes several Claude calls. */
+export const maxDuration = 60;
 
 const ICONS: Record<Verdict, string> = { open: "○", proven: "✓", contradicted: "✕", escalated: "!" };
 const TYPES: Record<ClaimType, string> = { paid: "Says it is paid", promise: "Promises to pay", wrong_amount: "Disputes the amount", other: "Something else" };
@@ -21,8 +23,8 @@ function Quoted({ text, quote }: { text: string; quote: string }) {
   return <blockquote>{text.slice(0, at)}<mark>{quote}</mark>{text.slice(at + quote.length)}</blockquote>;
 }
 
-function Detail({ id }: { id: number }) {
-  const { claim, messages, payments, invoice } = claimDetail(db(), id);
+function Detail({ store, id }: { store: Db; id: number }) {
+  const { claim, messages, payments, invoice } = claimDetail(store, id);
   const draft = messages.find((message) => message.status === "pending");
   return (
     <section className="detail" id="claim" aria-labelledby="claim-title">
@@ -145,7 +147,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
                 ))}
               </ul>
             </nav>
-            {selected !== undefined && <Detail id={selected} />}
+            {selected !== undefined && <Detail store={store} id={selected} />}
           </div>
         )}
 

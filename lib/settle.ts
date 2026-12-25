@@ -1,15 +1,14 @@
-import type { DatabaseSync } from "node:sqlite";
-import { all, balance, type Claim, type Payment, type Verdict } from "./db.ts";
+import { all, balance, type Claim, type Db, type Payment, type Verdict } from "./db.ts";
 import { formatRupees } from "./money.ts";
 
 type Outcome = { verdict: Verdict; reason: string };
 type OpenClaim = Claim & { buyer: string; received: string };
 
-function allocate(db: DatabaseSync, utr: string, ref: string): void {
+function allocate(db: Db, utr: string, ref: string): void {
   db.prepare("UPDATE payments SET invoice_ref = ? WHERE utr = ?").run(ref, utr);
 }
 
-function judgePaid(db: DatabaseSync, claim: OpenClaim): Outcome {
+function judgePaid(db: Db, claim: OpenClaim): Outcome {
   if (!claim.utr) return { verdict: "open", reason: "No reference number was given." };
   const ref = claim.invoice_ref!;
   const [payment] = all<Payment>(db, "SELECT * FROM payments WHERE utr = ?", claim.utr);
@@ -31,7 +30,7 @@ function judgePaid(db: DatabaseSync, claim: OpenClaim): Outcome {
 }
 
 /** The first payment of the promised amount that this buyer made after the promised date and that no invoice has used. */
-export function latePayment(db: DatabaseSync, claim: Claim & { buyer: string }): Payment | undefined {
+export function latePayment(db: Db, claim: Claim & { buyer: string }): Payment | undefined {
   return all<Payment>(
     db,
     "SELECT * FROM payments WHERE payer = ? AND amount = ? AND date > ? AND invoice_ref IS NULL ORDER BY date LIMIT 1",
@@ -40,7 +39,7 @@ export function latePayment(db: DatabaseSync, claim: Claim & { buyer: string }):
 }
 
 /** True when the same payment would also fit this buyer's promise on another invoice. */
-function fitsAnotherPromise(db: DatabaseSync, claim: OpenClaim, payment: Payment): boolean {
+function fitsAnotherPromise(db: Db, claim: OpenClaim, payment: Payment): boolean {
   return all(
     db,
     "SELECT 1 FROM claims JOIN replies ON replies.id = claims.reply_id WHERE type = 'promise' AND verdict IN ('open', 'escalated') AND buyer = ? AND invoice_ref != ? AND amount = ? AND ? BETWEEN received AND claims.date",
@@ -48,7 +47,7 @@ function fitsAnotherPromise(db: DatabaseSync, claim: OpenClaim, payment: Payment
   ).length > 0;
 }
 
-function judgePromise(db: DatabaseSync, claim: OpenClaim): Outcome {
+function judgePromise(db: Db, claim: OpenClaim): Outcome {
   if (!claim.date) return { verdict: "escalated", reason: "The promise has no clear date." };
   const ref = claim.invoice_ref!;
   const amount = formatRupees(claim.amount!);
@@ -73,7 +72,7 @@ function judgePromise(db: DatabaseSync, claim: OpenClaim): Outcome {
   return { verdict: "contradicted", reason: late ? `${missed} One arrived later, on ${late.date}, with reference ${late.utr}.` : missed };
 }
 
-function judgeWrongAmount(db: DatabaseSync, claim: OpenClaim): Outcome {
+function judgeWrongAmount(db: Db, claim: OpenClaim): Outcome {
   const due = balance(db, claim.invoice_ref!);
   const recalculated = `The balance recalculates to ${formatRupees(due)}.`;
   return claim.amount === due ? { verdict: "proven", reason: recalculated } : { verdict: "escalated", reason: recalculated };
@@ -87,7 +86,7 @@ const JUDGES = {
 };
 
 /** Re-judges every open claim. Reference numbers are judged before promises because they are stronger evidence. */
-export function settle(db: DatabaseSync): void {
+export function settle(db: Db): void {
   const open = all<OpenClaim>(
     db,
     "SELECT claims.*, replies.buyer, replies.received FROM claims JOIN replies ON replies.id = claims.reply_id WHERE verdict = 'open' ORDER BY type != 'paid', claims.id",

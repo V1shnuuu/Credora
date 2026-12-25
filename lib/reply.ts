@@ -1,11 +1,9 @@
-import type Anthropic from "@anthropic-ai/sdk";
-import type { DatabaseSync } from "node:sqlite";
-import { extractClaims, type ExtractedClaim, type Reply } from "./agent.ts";
-import { balance, one, transaction } from "./db.ts";
+import { extractClaims, type Agent, type ExtractedClaim, type Reply } from "./agent.ts";
+import { balance, one, transaction, type Db } from "./db.ts";
 import { draftMessages } from "./messages.ts";
 import { settle } from "./settle.ts";
 
-export function recordClaims(db: DatabaseSync, reply: Reply, claims: ExtractedClaim[]): void {
+export function recordClaims(db: Db, reply: Reply, claims: ExtractedClaim[]): void {
   transaction(db, () => {
     const { id } = one<{ id: number }>(db, "INSERT INTO replies (buyer, text, received) VALUES (?, ?, ?) RETURNING id", reply.buyer, reply.text, reply.received);
     for (const claim of claims) {
@@ -23,6 +21,8 @@ export function recordClaims(db: DatabaseSync, reply: Reply, claims: ExtractedCl
   });
 }
 
-export async function handleReply(client: Anthropic, db: DatabaseSync, reply: Reply): Promise<void> {
-  recordClaims(db, reply, await extractClaims(client, db, reply));
+/** Saves through a new connection, because a hosted database drops one that is idle while Claude works. */
+export async function handleReply(agent: Agent, open: () => Db, reply: Reply): Promise<void> {
+  const claims = await extractClaims(agent, open(), reply);
+  recordClaims(open(), reply, claims);
 }

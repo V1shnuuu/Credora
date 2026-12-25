@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { resetTables, type Db } from "./db.ts";
 import { importStatement } from "./statement.ts";
 import { parseRupees } from "./money.ts";
 
-/** Loads the fictional invoices and the first bank statement into an empty database. */
-export function seed(db: DatabaseSync): void {
+/** Erases the database, then loads the fictional invoices and the first bank statement. */
+export function seed(db: Db): void {
+  resetTables(db);
   const read = (name: string) => readFileSync(join(process.cwd(), "data", name), "utf8");
   const insert = db.prepare("INSERT INTO invoices (ref, buyer, total, credit, due) VALUES (?, ?, ?, ?, ?)");
   for (const row of JSON.parse(read("invoices.json")) as { ref: string; buyer: string; total: number; credit: number; due: string }[])

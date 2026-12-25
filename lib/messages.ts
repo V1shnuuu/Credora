@@ -1,12 +1,11 @@
-import type { DatabaseSync } from "node:sqlite";
-import { all, balance, type Claim, type Message } from "./db.ts";
+import { all, balance, type Claim, type Db, type Message } from "./db.ts";
 import { formatRupees } from "./money.ts";
 import { latePayment } from "./settle.ts";
 
 type BuyerClaim = Claim & { buyer: string };
 
 /** The one message that fits a claim's verdict and the invoice's current balance. Every figure comes from the database. */
-function body(db: DatabaseSync, claim: BuyerClaim): string {
+function body(db: Db, claim: BuyerClaim): string {
   if (claim.verdict === "escalated") return "Thank you for your message. We are reviewing it and will reply.";
   const ref = claim.invoice_ref!;
   const due = formatRupees(balance(db, ref));
@@ -40,7 +39,7 @@ function body(db: DatabaseSync, claim: BuyerClaim): string {
  * Keeps one current draft per claim. A pending draft is replaced when its text is out of date, so approving the old
  * one fails. A decided message stays as it was, and gets a successor only if the verdict changes.
  */
-export function draftMessages(db: DatabaseSync): void {
+export function draftMessages(db: Db): void {
   for (const claim of all<BuyerClaim>(db, "SELECT claims.*, replies.buyer FROM claims JOIN replies ON replies.id = claims.reply_id ORDER BY claims.id")) {
     const [latest] = all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id DESC LIMIT 1", claim.id);
     const text = body(db, claim);
@@ -50,7 +49,7 @@ export function draftMessages(db: DatabaseSync): void {
   }
 }
 
-export function decideMessage(db: DatabaseSync, id: number, status: "sent" | "rejected"): void {
+export function decideMessage(db: Db, id: number, status: "sent" | "rejected"): void {
   const { changes } = db.prepare("UPDATE messages SET status = ? WHERE id = ? AND status = 'pending'").run(status, id);
   if (!changes) throw new Error("That draft was already decided or has been replaced. Nothing was approved. Check the current one.");
 }
