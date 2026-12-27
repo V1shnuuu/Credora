@@ -11,8 +11,10 @@ export default function Fool() {
     <>
       <Header store={db()} here="/fool" />
       <main className="page">
-        <h1>Make Credora believe a payment that never came</h1>
-        <p className="reason">Pick a trick or write your own. It runs on a copy of the demo ledger, so the real one never changes.</p>
+        <div className="heading">
+          <h1>Make Credora believe a payment that never came</h1>
+          <p className="reason">Pick a trick or write your own. It runs on a copy of the demo ledger, so the real one never changes.</p>
+        </div>
         <FoolForm tricks={TRICKS} buyers={[...new Set(TRICKS.map(({ buyer }) => buyer))]} />
       </main>
     </>

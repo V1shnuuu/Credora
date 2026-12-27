@@ -1,8 +1,8 @@
 import { whatWouldSettle } from "./evidence.ts";
 import type { Screenshot } from "./image.ts";
-import { all, balance, one, type Claim, type Db, type Invoice, type Message, type Verdict } from "./db.ts";
+import { all, balance, one, type Claim, type Db, type Invoice, type Message, type Payment, type Verdict } from "./db.ts";
 import { history } from "./history.ts";
-import { passbook, unmatchedPayments } from "./passbook.ts";
+import { account, unmatchedPayments } from "./passbook.ts";
 
 export type ClaimRow = Claim & { buyer: string; received: string; text: string; pending: number };
 
@@ -30,7 +30,9 @@ export function claimDetail(db: Db, id: number) {
     record: buyerRecord(db, claim.buyer),
     screenshot: one<{ type: Screenshot["type"] | null; data: string | null }>(db, "SELECT screenshot_type AS type, screenshot_data AS data FROM replies WHERE id = ?", claim.reply_id),
     messages: all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id", id),
-    entries: invoice === null ? [] : passbook(db, claim, invoice),
+    entries: invoice === null ? [] : account(db, invoice),
+    /** The bank payment this verdict rests on. */
+    bank: claim.payment_id === null ? null : one<Payment>(db, "SELECT * FROM payments WHERE id = ?", claim.payment_id),
     unmatched: unmatchedPayments(db, claim.buyer).filter(({ id }) => id !== claim.payment_id),
     steps: history(db, id),
   };

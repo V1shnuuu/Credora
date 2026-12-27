@@ -5,6 +5,7 @@ import { useRef, useState, useTransition, type FormEvent, type ReactNode } from 
 import { parseCsv } from "../lib/csv.ts";
 import { formatRupees } from "../lib/money.ts";
 import type { Practice } from "../lib/practice.ts";
+import { Pair } from "./pair.tsx";
 import { accept, addReply, addStatement, changeInvoice, createInvoice, decide, tryToFool, undo, type Result } from "./actions.ts";
 
 /** Submits without resetting the form, so nothing typed is lost when an action fails. */
@@ -38,7 +39,7 @@ function Problem({ id, children }: { id: string; children: ReactNode }) {
 }
 
 /** A button that opens a form in a dialog. */
-export function Panel({ label, title, look = "plain", children }: { label: string; title: string; look?: "plain" | "gold" | "small"; children: ReactNode }) {
+export function Panel({ label, title, look = "solid", children }: { label: string; title: string; look?: "solid" | "glass" | "small"; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
@@ -181,45 +182,51 @@ export function FoolForm({ tricks, buyers }: { tricks: Trick[]; buyers: string[]
   );
   return (
     <div className="fool">
-      <form onSubmit={onSubmit}>
-        <ul className="tricks">
-          {tricks.map((trick) => (
-            <li key={trick.name}>
-              <button type="button" className="trick" aria-pressed={trick.text === text && trick.buyer === buyer} onClick={() => { setBuyer(trick.buyer); setText(trick.text); }}>{trick.name}</button>
-            </li>
-          ))}
-        </ul>
-        <label>
-          Buyer
-          <select name="buyer" value={buyer} onChange={(event) => setBuyer(event.target.value)}>{buyers.map((name) => <option key={name}>{name}</option>)}</select>
-        </label>
-        <label>
-          Your message
-          <textarea name="text" rows={4} required value={text} onChange={(event) => setText(event.target.value)} />
-        </label>
-        <button className="solid" disabled={pending}>{pending ? "Credora is checking…" : "Send it"}</button>
-      </form>
-      <section aria-live="polite" className="outcome">
-        {error && <><h2>Refused</h2><p>{error}</p><p>Nothing was recorded.</p></>}
-        {!error && !practice && <p>{pending ? "Reading your message and checking the bank…" : "The result appears here."}</p>}
-        {!error && practice && (
-          <>
-            {practice.claims.map((claim, at) => (
-              <article key={at}>
-                <p className={`stamp ${claim.verdict}`}>{claim.word}</p>
-                <h2>{claim.title}</h2>
-                <p>{claim.reason}</p>
-                <p className="help">Reply it would draft: “{claim.reply}”</p>
-              </article>
-            ))}
-            <ul className="balances">
-              {practice.balances.map(({ ref, before, after }) => (
-                <li key={ref}><span>{ref} still due</span><strong>{before === after ? `${formatRupees(after)}, unchanged` : `${formatRupees(before)} → ${formatRupees(after)}`}</strong></li>
-              ))}
-            </ul>
-          </>
-        )}
-      </section>
+      <ul className="tricks">
+        {tricks.map((trick) => (
+          <li key={trick.name}>
+            <button type="button" className="small" aria-pressed={trick.text === text && trick.buyer === buyer} onClick={() => { setBuyer(trick.buyer); setText(trick.text); setPractice(null); }}>{trick.name}</button>
+          </li>
+        ))}
+      </ul>
+      <Pair
+        verdict={practice?.claims[0]!.verdict ?? "open"}
+        said={
+          <form onSubmit={onSubmit}>
+            <label>
+              Write as
+              <select name="buyer" value={buyer} onChange={(event) => setBuyer(event.target.value)}>{buyers.map((name) => <option key={name}>{name}</option>)}</select>
+            </label>
+            <label>
+              Your message
+              <textarea name="text" rows={4} required value={text} onChange={(event) => setText(event.target.value)} />
+            </label>
+            <button className="solid" disabled={pending}>{pending ? "Checking…" : "Send it"}</button>
+          </form>
+        }
+        shown={
+          <div aria-live="polite" className="outcome">
+            {error && <><p className="figure none">Refused</p><p>{error}</p><p>Nothing was recorded.</p></>}
+            {!error && !practice && <><h2>Credora</h2><p className="figure none">{pending ? "Checking…" : "Waiting for you"}</p></>}
+            {!error && practice && (
+              <>
+                {practice.claims.map((claim, at) => (
+                  <article key={at}>
+                    <p className={`stamp ${claim.verdict}`}>{claim.word}</p>
+                    <p>{claim.reason}</p>
+                    <p className="help">It would answer: “{claim.reply}”</p>
+                  </article>
+                ))}
+                <ul className="balances">
+                  {practice.balances.map(({ ref, before, after }) => (
+                    <li key={ref}><span>{ref} still due</span><span>{before === after ? `${formatRupees(after)}, unchanged` : `${formatRupees(before)}, now ${formatRupees(after)}`}</span></li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        }
+      />
     </div>
   );
 }
@@ -231,7 +238,7 @@ export function MatchForm({ claim, kind }: { claim: number; kind: "accept" | "un
     <form onSubmit={onSubmit} className="match">
       <input type="hidden" name="claim" value={claim} />
       {error && <Problem id="match-problem">{error}</Problem>}
-      <button className="line" disabled={pending}>{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
+      <button className="small" disabled={pending}>{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
     </form>
   );
 }
@@ -244,7 +251,7 @@ export function DecideForm({ id }: { id: number }) {
       {error && <Problem id="decide-problem">{error}</Problem>}
       <div className="buttons">
         <button name="status" value="approved" className="solid" disabled={pending}>Approve reply</button>
-        <button name="status" value="rejected" className="line" disabled={pending}>Reject</button>
+        <button name="status" value="rejected" className="tint" disabled={pending}>Reject</button>
       </div>
     </form>
   );

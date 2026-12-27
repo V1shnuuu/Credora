@@ -18,12 +18,12 @@ export default function Invoices() {
     <>
       <Header store={store} here="/invoices" />
       <main className="page">
-        <div className="heading">
+        <div className="heading spread">
           <h1>{formatRupees(due)} still due</h1>
-          <Panel label="Add invoice" title="Add an invoice" look="plain"><InvoiceForm buyers={known} /></Panel>
+          <Panel label="Add invoice" title="Add an invoice"><InvoiceForm buyers={known} /></Panel>
         </div>
         <div className="scroll">
-          <table className="book wide">
+          <table className="invoices">
             <thead><tr><th scope="col">Invoice</th><th scope="col">Buyer</th><th scope="col">Due date</th><th scope="col">Total</th><th scope="col">Credit</th><th scope="col">Paid</th><th scope="col">Still due</th><th scope="col">Change</th></tr></thead>
             <tbody>
               {invoices.map((invoice) => (

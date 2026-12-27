@@ -17,8 +17,8 @@ export function Header({ store, here }: { store: Db; here: string }) {
         {PAGES.map(({ href, name }) => <Link key={href} href={href} aria-current={href === here ? "page" : undefined}>{name}</Link>)}
       </nav>
       <div className="tools">
-        <Panel label="Upload statement" title="Upload a bank statement"><StatementForm /></Panel>
-        <Panel label="Check a reply" title="Check a reply" look="gold"><ReplyForm buyers={buyers(store)} today={today()} /></Panel>
+        <Panel label="Upload statement" title="Upload a bank statement" look="glass"><StatementForm /></Panel>
+        <Panel label="Check a reply" title="Check a reply" look="glass"><ReplyForm buyers={buyers(store)} today={today()} /></Panel>
       </div>
     </header>
   );

@@ -39,6 +39,13 @@ export function claimTitle({ type, verdict, invoice_ref, buyer }: Said): string 
   return TITLES[type][verdict](buyer, invoice_ref ?? "");
 }
 
+/** What the bank side says when no payment was found. */
+export function nothingFound({ type, verdict }: { type: ClaimType; verdict: Verdict }): string {
+  if (type === "other") return "Nothing to look up";
+  if (verdict === "contradicted") return type === "promise" ? "Nothing came" : "No match";
+  return "Nothing yet";
+}
+
 /** The first step of a claim's history. */
 export const FIRST_STEP: Record<ClaimType, string> = {
   paid: "Buyer says it is paid",

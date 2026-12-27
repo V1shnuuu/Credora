@@ -1,14 +1,15 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { formatDay } from "../lib/dates.ts";
-import type { Db, Message } from "../lib/db.ts";
+import { formatDay, today } from "../lib/dates.ts";
+import { buyers, type Db, type Message } from "../lib/db.ts";
 import type { Entry } from "../lib/passbook.ts";
 import { formatRupees } from "../lib/money.ts";
 import { db } from "../lib/server.ts";
 import { claimDetail, countVerdicts, listClaims, overview } from "../lib/view.ts";
-import { claimTitle, verdictWord } from "../lib/words.ts";
-import { DecideForm, MatchForm } from "./forms.tsx";
+import { claimTitle, nothingFound, verdictWord } from "../lib/words.ts";
+import { DecideForm, MatchForm, Panel, ReplyForm } from "./forms.tsx";
 import { Header } from "./header.tsx";
+import { Pair } from "./pair.tsx";
 
 export const dynamic = "force-dynamic";
 /** Seconds. Checking one reply takes several Claude calls. */
@@ -21,25 +22,17 @@ function Marked({ text, quote }: { text: string; quote: string }) {
   return <blockquote>{text.slice(0, at)}<mark>{quote}</mark>{text.slice(at + quote.length)}</blockquote>;
 }
 
-function Passbook({ entries, due }: { entries: Entry[]; due: number }) {
+function Account({ entries, due }: { entries: Entry[]; due: number }) {
   return (
-    <>
-      <div className="scroll">
-        <table className="book">
-          <thead><tr><th scope="col">Date</th><th scope="col">Entry</th><th scope="col">Amount</th></tr></thead>
-          <tbody>
-            {entries.map((entry, at) => (
-              <tr key={at} className={entry.marked ? "marked" : undefined}>
-                <td>{entry.date ? formatDay(entry.date) : "–"}</td>
-                <td>{entry.text}</td>
-                <td>{entry.amount < 0 ? `−${formatRupees(-entry.amount)}` : formatRupees(entry.amount)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="due"><span>Still due</span><span>{formatRupees(due)}</span></p>
-    </>
+    <dl className="account">
+      {entries.map((entry, at) => (
+        <div key={at}>
+          <dt>{entry.text}{entry.date && <small>{formatDay(entry.date)}</small>}</dt>
+          <dd>{entry.amount < 0 ? `−${formatRupees(-entry.amount)}` : formatRupees(entry.amount)}</dd>
+        </div>
+      ))}
+      <div className="due"><dt>Still due</dt><dd>{formatRupees(due)}</dd></div>
+    </dl>
   );
 }
 
@@ -71,66 +64,85 @@ function Reply({ messages, claimId }: { messages: Message[]; claimId: number }) 
 }
 
 function Detail({ store, id }: { store: Db; id: number }) {
-  const { claim, messages, entries, unmatched, steps, invoice, settledBy, record, screenshot } = claimDetail(store, id);
+  const { claim, messages, entries, bank, unmatched, steps, invoice, settledBy, record, screenshot } = claimDetail(store, id);
   return (
     <main id="claim">
       <div className="heading">
-        <div>
-          <h1>{claimTitle(claim)}</h1>
-          <p className="reason">{claim.reason}</p>
-        </div>
         <p className={`stamp ${claim.verdict}`}>{verdictWord(claim)}</p>
+        <h1>{claimTitle(claim)}</h1>
+        <p className="reason">{claim.reason}</p>
       </div>
 
-      <div className="pair">
-        <section className="said">
-          <h2>{claim.buyer} wrote, {formatDay(claim.received)}</h2>
-          <Marked text={claim.text} quote={claim.quote} />
-          {screenshot.data && (
-            <figure>
-              <img src={`data:${screenshot.type};base64,${screenshot.data}`} alt="Payment screenshot sent by the buyer" />
-              <figcaption>
-                A screenshot is a claim, not proof.
-                {claim.source === "screenshot" && ` Credora read ${[claim.utr, claim.amount !== null && formatRupees(claim.amount)].filter(Boolean).join(" and ")} from it. Check that against the image.`}
-              </figcaption>
-            </figure>
-          )}
-          <p>{record.paid_proven} of their payment claims proven, {record.paid_contradicted} contradicted. {record.promises_kept} promises kept, {record.promises_missed} broken.</p>
-        </section>
-        <section className="shown">
-          <h2>The passbook says</h2>
-          {invoice ? <Passbook entries={entries} due={invoice.balance} /> : <p>This is not about a payment or an amount, so there is nothing to look up.</p>}
-          {unmatched.length > 0 && (
-            <p className="help">
-              Also from this buyer and not matched: {unmatched.map((payment) => `${formatRupees(payment.amount)} on ${formatDay(payment.date)}`).join(", ")}.
-            </p>
-          )}
-          <p className="settle"><strong>What would settle this:</strong> {settledBy}</p>
-          {claim.payment_id !== null && claim.verdict === "escalated" && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
-          {claim.payment_id !== null && claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
-        </section>
-      </div>
-
-      <ol className="steps" aria-label="What happened">
-        {steps.map((step) => <li key={step.id} className={step.verdict ?? undefined}><strong>{formatDay(step.day)}</strong>{step.what}</li>)}
-      </ol>
+      <Pair
+        verdict={claim.verdict}
+        said={
+          <>
+            <h2>{claim.buyer}, {formatDay(claim.received)}</h2>
+            <Marked text={claim.text} quote={claim.quote} />
+            {screenshot.data && (
+              <figure>
+                <img src={`data:${screenshot.type};base64,${screenshot.data}`} alt="Payment screenshot sent by the buyer" />
+                <figcaption>
+                  A screenshot is a claim, not proof.
+                  {claim.source === "screenshot" && ` Credora read ${[claim.utr, claim.amount !== null && formatRupees(claim.amount)].filter(Boolean).join(" and ")} from it. Check that against the image.`}
+                </figcaption>
+              </figure>
+            )}
+          </>
+        }
+        shown={
+          <>
+            <h2>Bank{bank && `, ${formatDay(bank.date)}`}</h2>
+            {bank && <p className="figure">{formatRupees(bank.amount)}</p>}
+            {!bank && claim.type === "wrong_amount" && <p className="figure">{formatRupees(invoice!.balance)}</p>}
+            {!bank && claim.type !== "wrong_amount" && <p className="figure none">{nothingFound(claim)}</p>}
+            <p>{bank ? bank.description : `What would settle this: ${settledBy}`}</p>
+            {bank && claim.verdict === "escalated" && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
+            {bank && claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
+          </>
+        }
+      />
 
       <Reply messages={messages} claimId={claim.id} />
+
+      <div className="facts">
+        {invoice && (
+          <section>
+            <h2>How {invoice.ref} adds up</h2>
+            <Account entries={entries} due={invoice.balance} />
+            {unmatched.length > 0 && (
+              <p className="help">
+                Also from this buyer, not matched to anything: {unmatched.map((payment) => `${formatRupees(payment.amount)} on ${formatDay(payment.date)}`).join(", ")}.
+              </p>
+            )}
+          </section>
+        )}
+        <section>
+          <h2>What happened</h2>
+          <ol className="steps">
+            {steps.map((step) => <li key={step.id} className={step.verdict ?? undefined}><span>{step.what}</span><small>{formatDay(step.day)}</small></li>)}
+          </ol>
+          <p className="help">
+            {claim.buyer} so far: {record.paid_proven} payment claims proven, {record.paid_contradicted} contradicted. {record.promises_kept} promises kept, {record.promises_missed} broken.
+          </p>
+        </section>
+      </div>
       <p className="help">All businesses, invoices and payments here are fictional.</p>
     </main>
   );
 }
 
-function Start() {
+function Start({ people }: { people: string[] }) {
   return (
-    <main>
+    <main className="begin">
       <h1>A buyer says they paid. Did they?</h1>
-      <ol className="start">
-        <li><strong>Check a reply.</strong> Try “Paid INV-201 this morning, UTR7005” from Harbor Hardware, received 24 December 2026.</li>
-        <li><strong>See the verdict.</strong> It stays open, because no bank statement shows that reference yet.</li>
-        <li><strong>Upload a newer statement.</strong> The claim settles itself and the reply is written again.</li>
-      </ol>
-      <p className="help">All businesses, invoices and payments here are fictional.</p>
+      <Pair
+        verdict="open"
+        said={<><h2>Harbor Hardware</h2><blockquote>Paid INV-201 this morning, <mark>UTR7005</mark></blockquote></>}
+        shown={<><h2>Bank</h2><p className="figure none">Nothing yet</p><p>The claim stays open until a statement shows this reference.</p></>}
+      />
+      <p className="reason">Credora checks every reply against your bank statement and drafts the answer. Try this one, received 24 December 2026.</p>
+      <Panel label="Check your first reply" title="Check a reply" look="solid"><ReplyForm buyers={people} today={today()} /></Panel>
     </main>
   );
 }
@@ -149,7 +161,7 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
     <>
       <Header store={store} here="/" />
       <div className="desk">
-        <nav className="queue" aria-label="Claims">
+        {claims.length + counts.length > 0 && <nav className="queue" aria-label="Claims">
           <h2>{pending === 0 ? "Nothing needs you" : pending === 1 ? "1 reply to settle" : `${pending} replies to settle`}</h2>
           {counts.length > 1 && (
             <p className="filters">
@@ -161,9 +173,9 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
             {claims.map((item) => (
               <li key={item.id}>
                 <Link href={`/?${filter}claim=${item.id}`} aria-current={String(item.id) === claim ? "true" : undefined}>
-                  <strong>{item.buyer}</strong> <span className={`word ${item.verdict}`}>{verdictWord(item)}</span>
+                  <span className="who">{item.buyer}</span> <span className={`word ${item.verdict}`}>{verdictWord(item)}</span>
                   <span className="quote">{item.quote}</span>
-                  <span className="state">{item.pending ? "Needs your reply" : "Replied"}{item.source === "screenshot" && ", from a screenshot"}</span>
+                  {item.pending > 0 && <span className="state">Needs your reply</span>}
                 </Link>
               </li>
             ))}
@@ -172,8 +184,8 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
             <div><dt>Statements complete to</dt><dd>{through ? formatDay(through) : "None yet"}</dd></div>
             <div><dt>Said to be paid, not proven</dt><dd>{formatRupees(unproven)}</dd></div>
           </dl>
-        </nav>
-        {claim ? <Detail store={store} id={Number(claim)} /> : <Start />}
+        </nav>}
+        {claim ? <Detail store={store} id={Number(claim)} /> : <Start people={buyers(store)} />}
       </div>
     </>
   );

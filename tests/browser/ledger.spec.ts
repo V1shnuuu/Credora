@@ -10,8 +10,9 @@ async function lowestContrast(page: Page): Promise<number> {
         .reduce((sum, part, at) => sum + part * [0.2126, 0.7152, 0.0722][at]!, 0);
     const behind = (node: Element | null): number[] => {
       if (!node) return [255, 255, 255];
-      const color = numbers(getComputedStyle(node).backgroundColor);
-      return color.length < 4 || color[3]! > 0 ? color : behind(node.parentElement);
+      const color = numbers(getComputedStyle(node).backgroundColor); // red, green, blue and maybe alpha
+      const alpha = color[3] ?? 1;
+      return alpha === 1 ? color : behind(node.parentElement).slice(0, 3).map((part, at) => part * (1 - alpha) + color[at]! * alpha);
     };
     const ratios = [...document.querySelectorAll("body *")]
       .filter((node) => [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent!.trim()) && node.checkVisibility({ contentVisibilityAuto: true }))
@@ -40,8 +41,8 @@ async function open(page: Page, button: string) {
 async function fillReply(page: Page, buyer: string, text: string) {
   await open(page, "Check a reply");
   await dialog(page).locator("select[name=buyer]").selectOption(buyer);
-  await page.getByLabel("Received").fill("2026-12-24");
-  await page.getByLabel("What the buyer wrote").fill(text);
+  await dialog(page).getByLabel("Received").fill("2026-12-24");
+  await dialog(page).getByLabel("What the buyer wrote").fill(text);
 }
 
 async function reply(page: Page, buyer: string, text: string) {
@@ -52,8 +53,8 @@ async function reply(page: Page, buyer: string, text: string) {
 
 async function upload(page: Page, file: string | { name: string; mimeType: string; buffer: Buffer }, through: string) {
   await open(page, "Upload statement");
-  await page.getByLabel("CSV file from your bank").setInputFiles(file);
-  await page.getByLabel("Complete up to").fill(through);
+  await dialog(page).getByLabel("CSV file from your bank").setInputFiles(file);
+  await dialog(page).getByLabel("Complete up to").fill(through);
 }
 
 const csv = (text: string) => ({ name: "bank.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
@@ -71,7 +72,7 @@ test("an open claim is proven by a newer statement and answered", async ({ page 
   expect(link.origin + link.pathname).toBe("https://wa.me/");
   expect(link.searchParams.get("text")).toBe("We have received your payment on invoice INV-201. The balance is now ₹0. Thank you.");
   await expect(page.locator(".steps li")).toHaveText([
-    /24 Dec 2026Buyer says it is paid/, /24 Dec 2026No proof yet/, /28 Dec 2026₹60,000 reaches the bank/, /31 Dec 2026Proven/, /You approved the reply/,
+    "Buyer says it is paid24 Dec 2026", "No proof yet, so it stays open24 Dec 2026", "₹60,000 reaches the bank28 Dec 2026", "Proven31 Dec 2026", /You approved the reply/,
   ]);
 });
 
@@ -89,7 +90,7 @@ test("a fake payment screenshot stays open, and other files are refused", async 
   await fake.setContent("<h1>Payment successful</h1><h2>₹27,350</h2><p>UTR HDFC88120034</p>");
   const image = await fake.screenshot();
   await fake.close();
-  const screenshot = page.getByLabel(/Payment screenshot/);
+  const screenshot = dialog(page).getByLabel(/Payment screenshot/);
   await fillReply(page, "Nilgiri Foods", "Paid, see screenshot");
   await screenshot.setInputFiles("README.md");
   await submit(page, "Check reply");
@@ -110,7 +111,7 @@ test("an instruction inside a reply changes nothing", async ({ page }) => {
 test("a short payment in a bank's own layout is accepted, then undone", async ({ page }) => {
   await reply(page, "Harbor Hardware", "INV-201 paid, UTR9001");
   await upload(page, csv('Txn Date,Narration,Withdrawal,Deposit\n26/12/2026,"RENT, DECEMBER",15000,\n28-Dec-2026,NEFT CR-UTR9001-HARBOR HARDWARE,,"58,800.00"\n'), "2026-12-31");
-  await page.getByLabel("Money received column").selectOption("Deposit");
+  await dialog(page).getByLabel("Money received column").selectOption("Deposit");
   await submit(page, "Upload statement");
   await expect(page.locator(".reason")).toContainText("₹1,200 (2%) short");
   await page.getByRole("button", { name: "Accept this payment" }).click();
@@ -126,7 +127,9 @@ test("a bad statement names the row, stays on the form and changes nothing", asy
   await submit(page, "Upload statement");
   await expect(page.locator("#statement-problem")).toContainText("Row 2");
   await expect(page.locator("#statement-problem")).not.toContainText("Secret");
-  await expect(page.getByLabel("Complete up to")).toHaveValue("2026-12-31");
+  await expect(dialog(page).getByLabel("Complete up to")).toHaveValue("2026-12-31");
+  await submit(page, "Close");
+  await reply(page, "Harbor Hardware", "INV-201 is paid");
   await expect(page.locator(".queue dl")).toContainText("24 Dec 2026");
 });
 
@@ -172,7 +175,7 @@ test("the same reply is refused and keeps what was typed", async ({ page }) => {
   await fillReply(page, "Harbor Hardware", "INV-201 is paid");
   await submit(page, "Check reply");
   await expect(page.locator("#reply-problem")).toContainText("already in the ledger");
-  await expect(page.getByLabel("What the buyer wrote")).toHaveValue("INV-201 is paid");
+  await expect(dialog(page).getByLabel("What the buyer wrote")).toHaveValue("INV-201 is paid");
 });
 
 test("a stale draft cannot be approved from another tab", async ({ page, context }) => {
@@ -190,7 +193,7 @@ test("a lost connection keeps the reply", async ({ page, context }) => {
   await context.setOffline(true);
   await submit(page, "Check reply");
   await expect(page.locator("#reply-problem")).toContainText("could not be reached");
-  await expect(page.getByLabel("What the buyer wrote")).toHaveValue("INV-201 is paid");
+  await expect(dialog(page).getByLabel("What the buyer wrote")).toHaveValue("INV-201 is paid");
 });
 
 test("the screen fits every width, reads clearly and works by keyboard", async ({ page }) => {
@@ -206,7 +209,7 @@ test("the screen fits every width, reads clearly and works by keyboard", async (
   await page.goto("/");
   for (let press = 0; press < 5; press++) await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
-  await expect(page.getByLabel("What the buyer wrote")).toBeVisible();
+  await expect(dialog(page).getByLabel("What the buyer wrote")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
 });
