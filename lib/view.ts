@@ -45,6 +45,19 @@ export function buyerRecord(db: Db, buyer: string) {
   );
 }
 
+/** The figures at the top of the screen. */
+export function overview(db: Db) {
+  const invoices = listInvoices(db);
+  const saidPaid = new Set(all<{ ref: string }>(db, "SELECT DISTINCT invoice_ref AS ref FROM claims WHERE type = 'paid' AND verdict = 'open'").map(({ ref }) => ref));
+  const sum = (rows: typeof invoices) => rows.reduce((total, invoice) => total + invoice.balance, 0);
+  return {
+    invoices,
+    due: sum(invoices),
+    unproven: sum(invoices.filter(({ ref }) => saidPaid.has(ref))),
+    pending: one<{ count: number }>(db, "SELECT COUNT(*) AS count FROM messages WHERE status = 'pending'").count,
+  };
+}
+
 function invoiceSum(db: Db, ref: string) {
   const invoice = one<Invoice>(db, "SELECT * FROM invoices WHERE ref = ?", ref);
   const due = balance(db, ref);

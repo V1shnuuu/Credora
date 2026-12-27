@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { all, type ClaimType, type Db, type Message, type Verdict } from "../lib/db.ts";
 import { formatRupees } from "../lib/money.ts";
 import { db } from "../lib/server.ts";
-import { claimDetail, countVerdicts, listClaims, listInvoices } from "../lib/view.ts";
+import { claimDetail, countVerdicts, listClaims, overview } from "../lib/view.ts";
 import { DecideForm, ReplyForm, StatementForm } from "./forms.tsx";
 
 export const dynamic = "force-dynamic";
@@ -31,12 +31,14 @@ function Detail({ store, id }: { store: Db; id: number }) {
   const { claim, messages, payments, invoice, settledBy, record, screenshot } = claimDetail(store, id);
   const draft = messages.find((message) => message.status === "pending");
   return (
-    <section className={`detail edge-${claim.verdict}`} id="claim" aria-labelledby="claim-title">
+    <section className="detail" id="claim" aria-labelledby="claim-title">
       <header>
-        <h2 id="claim-title">{claim.buyer}{claim.invoice_ref && ` · ${claim.invoice_ref}`}</h2>
-        <VerdictTag verdict={claim.verdict} />
+        <p className={`stamp ${claim.verdict}`}><span aria-hidden="true">{ICONS[claim.verdict]}</span> {claim.verdict}</p>
+        <div>
+          <h2 id="claim-title">{claim.buyer}{claim.invoice_ref && ` · ${claim.invoice_ref}`}</h2>
+          <p className="reason">{claim.reason}</p>
+        </div>
       </header>
-      <p className="reason">{claim.reason}</p>
 
       <div className="sides">
         <div>
@@ -96,24 +98,35 @@ function Detail({ store, id }: { store: Db; id: number }) {
         <p>{settledBy}</p>
       </div>
 
-      <h3>Your reply</h3>
-      {messages.map((message) => (
-        <div className="message" key={message.id}>
-          <span className="status">{DECISIONS[message.status]}</span>
-          <p>{message.body}</p>
-        </div>
-      ))}
-      {draft && <DecideForm key={claim.id} id={draft.id} />}
+      <div className="reply">
+        <h3>Your reply</h3>
+        {messages.map((message) => (
+          <div className="message" key={message.id}>
+            <span className="status">{DECISIONS[message.status]}</span>
+            <p>{message.body}</p>
+          </div>
+        ))}
+        {draft && <DecideForm key={claim.id} id={draft.id} />}
+      </div>
 
-      <h3>{claim.buyer} so far</h3>
-      <ul className="record">
-        <Counted count={record.paid_proven} one="payment claim proven" many="payment claims proven" />
-        <Counted count={record.paid_contradicted} one="payment claim contradicted" many="payment claims contradicted" />
-        <Counted count={record.promises_kept} one="promise kept" many="promises kept" />
-        <Counted count={record.promises_missed} one="promise missed" many="promises missed" />
-      </ul>
+      <div className="history">
+        <h3>{claim.buyer} so far</h3>
+        <ul className="record">
+          <Counted count={record.paid_proven} one="payment claim proven" many="payment claims proven" />
+          <Counted count={record.paid_contradicted} one="payment claim contradicted" many="payment claims contradicted" />
+          <Counted count={record.promises_kept} one="promise kept" many="promises kept" />
+          <Counted count={record.promises_missed} one="promise missed" many="promises missed" />
+        </ul>
+      </div>
     </section>
   );
+}
+
+function headline(total: number, pending: number, waiting: number): string {
+  if (total === 0) return "A buyer says they paid. Did they?";
+  if (pending > 0) return pending === 1 ? "1 reply needs your decision" : `${pending} replies need your decision`;
+  if (waiting > 0) return waiting === 1 ? "1 claim is waiting for evidence" : `${waiting} claims are waiting for evidence`;
+  return "Every claim is settled";
 }
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ claim?: string; verdict?: string }> }) {
@@ -122,8 +135,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
   const counts = countVerdicts(store);
   const total = counts.reduce((sum, { count }) => sum + count, 0);
   const claims = listClaims(store, verdict);
-  const invoices = listInvoices(store);
+  const { invoices, due, unproven, pending } = overview(store);
   const [coverage] = all<{ through: string }>(store, "SELECT through FROM coverage");
+  const waiting = counts.find((item) => item.verdict === "open")!.count;
   const selected = claim ? Number(claim) : undefined;
   const buyers = [...new Set(invoices.map((invoice) => invoice.buyer))];
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
@@ -133,23 +147,28 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
 
   return (
     <>
-      <header className="strip">
-        <h1>Credora</h1>
-        <p>Don&apos;t trust the reply. Prove it.</p>
-        <p className="facts"><span>Fictional data</span><span>Bank statements to {coverage?.through ?? "no date yet"}</span></p>
+      <header className="band">
+        <div className="inner">
+          <p className="name"><strong>Credora</strong> Don&apos;t trust the reply. Prove it.</p>
+          <h1>{headline(total, pending, waiting)}</h1>
+          <dl className="figures">
+            <div><dt>Due on invoices buyers say they paid, not proven</dt><dd>{formatRupees(unproven)}</dd></div>
+            <div><dt>Due across all invoices</dt><dd>{formatRupees(due)}</dd></div>
+            <div><dt>Bank statements complete to</dt><dd>{coverage?.through ?? "none yet"}</dd></div>
+          </dl>
+          <div className="actions">
+            <details name="action" open={total === 0}>
+              <summary>Check reply</summary>
+              <ReplyForm buyers={buyers} today={today} />
+            </details>
+            <details name="action">
+              <summary>Upload statement</summary>
+              <StatementForm />
+            </details>
+          </div>
+        </div>
       </header>
       <main>
-        <div className="actions">
-          <details name="action" open={total === 0}>
-            <summary>Check reply</summary>
-            <ReplyForm buyers={buyers} today={today} />
-          </details>
-          <details name="action">
-            <summary>Upload statement</summary>
-            <StatementForm />
-          </details>
-        </div>
-
         {total === 0 ? (
           <section className="empty">
             <h2>Start with something a buyer wrote</h2>
@@ -191,19 +210,22 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
           </div>
         )}
 
-        <h2>Invoices</h2>
+        <h2 className="title">Invoices</h2>
         <div className="scroll">
           <table>
-            <thead><tr><th>Invoice</th><th>Buyer</th><th>Due</th><th className="money">Balance</th></tr></thead>
+            <thead><tr><th>Invoice</th><th>Buyer</th><th>Due</th><th className="share">Settled</th><th className="money">Balance</th></tr></thead>
             <tbody>
               {invoices.map((invoice) => (
                 <tr key={invoice.ref}>
-                  <td>{invoice.ref}</td><td>{invoice.buyer}</td><td>{invoice.due}</td><td className="money">{formatRupees(invoice.balance)}</td>
+                  <td>{invoice.ref}</td><td>{invoice.buyer}</td><td>{invoice.due}</td>
+                  <td className="share"><span className="bar"><span style={{ width: `${(100 * (invoice.total - invoice.balance)) / invoice.total}%` }} /></span></td>
+                  <td className="money">{formatRupees(invoice.balance)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        <p className="help">All businesses, invoices and payments here are fictional.</p>
       </main>
     </>
   );
