@@ -26,11 +26,16 @@ Every claim has a verdict, and it stays open until evidence settles it. The verd
 
 | Claim | Proven when | Contradicted when | Open while |
 |---|---|---|---|
-| **Paid** | A bank payment from this buyer has that reference and the stated amount (or the exact balance if none was stated) | That reference has a different amount, another payer, or already paid another invoice | No statement has that reference yet, or none was given |
+| **Paid** | A bank payment that names this buyer has that reference and the stated amount, or the exact balance if none was stated | That reference has a different amount, names another buyer, or already paid another invoice | No statement has that reference yet, or none was given |
 | **Promise** | One matching payment arrives by the promised date | Statements covering that date show no matching payment | No statement covers that date yet |
 | **Wrong amount** | The invoice total, less credit notes and payments, equals the buyer's figure | Never automatically | Never |
 
-Everything unclear goes to the owner (**escalated**): a disputed figure that does not match, a promise with no clear date or on a paid invoice, a payment above the balance, or a payment that could fit two promises.
+Everything unclear goes to the owner (**escalated**): a disputed figure that does not match, a promise with no clear date or on a paid invoice, a payment above the balance, or a payment that could fit two promises. In these cases the owner can also accept the payment that was found:
+
+- It is up to 10% short of the balance, which may be tax deducted at source (TDS). The shortfall stays due.
+- The bank's description does not name any known buyer.
+
+One transfer can pay several invoices when one reply claims them all and it equals their balances exactly. The owner can undo any match, which frees the payment again. An exact repeat of a reply is refused.
 
 A fourth type, **other**, covers everything else and always goes to the owner.
 
@@ -140,7 +145,7 @@ git clone https://github.com/V1shnuuu/Credora.git
 cd Credora
 npm ci
 export DATABASE_URL=credora.db
-export APP_PASSWORD=choose-one
+export APP_PASSWORD=choose-at-least-20-characters
 export ANTHROPIC_API_KEY=your-key
 export FI_API_KEY=your-key
 export FI_SECRET_KEY=your-key
@@ -161,16 +166,21 @@ Vercel does not keep local files, so the ledger lives in [Turso](https://turso.t
 2. On your computer, set `DATABASE_URL` and `DATABASE_AUTH_TOKEN` to those values and run `npm run seed`. Run it again to reset the demo.
 3. In Vercel, import this repository and add `DATABASE_URL`, `DATABASE_AUTH_TOKEN`, `APP_PASSWORD`, `ANTHROPIC_API_KEY`, `FI_API_KEY` and `FI_SECRET_KEY` before deploying.
 
-Use a long random password and set a spend limit on the Claude key.
+The password must have at least 20 characters, so that guessing it is hopeless. Set a spend limit on the Claude key.
 
 ### Bank statement format
 
+Any CSV with the column names on its first line. When you upload it, choose which columns hold the date, the description and the money received.
+
 ```csv
-date,utr,amount,payer
-2026-12-28,UTR7005,60000,Harbor Hardware
+Date,Description,Amount received
+2026-12-28,NEFT UTR7005 HARBOR HARDWARE,"60,000.00"
 ```
 
-Dates are YYYY-MM-DD and amounts have no commas. The payer must be the buyer's name; capitals and extra spaces do not matter. You also state the date the statement is complete up to. Credora trusts that date: if payments are missing before it, a kept promise can be marked contradicted.
+- Dates are read day first: `2026-12-28`, `28/12/2026`, `28-12-26` or `28-Dec-2026`.
+- Rows with nothing in the money received column are money paid out, and are left out.
+- Credora looks for the reference and the buyer's name inside the description.
+- You state the date the statement is complete up to. Credora trusts it: if payments are missing before it, a kept promise can be marked contradicted.
 
 ## Test it
 
@@ -178,7 +188,13 @@ Dates are YYYY-MM-DD and amounts have no commas. The payer must be the buyer's n
 npm test
 ```
 
-Checks the settlement rules, input checks and agent loop with a scripted model, and runs all 900 ordered pairs of the test replies through the ledger. No keys needed.
+Checks the settlement rules, input checks and agent loop with a scripted model, and runs all 870 ordered pairs of different test replies through the ledger. No keys needed.
+
+```bash
+npm run build && npm run test:browser
+```
+
+Runs the whole screen in Chromium with a stand-in for Claude. No keys needed. The first time, run `npx playwright install chromium`. GitHub runs all of these checks on every push.
 
 ```bash
 npm run evals
@@ -196,7 +212,9 @@ Sends the 30 replies in `data/replies.json` to Claude and reports, each out of 3
 | `lib/settle.ts` | Verdict rules |
 | `lib/evidence.ts` | Says what would settle a claim |
 | `lib/messages.ts` | Reply templates and the owner's decision |
-| `lib/statement.ts` | Bank statement import |
+| `lib/statement.ts`, `lib/csv.ts` | Bank statement import |
+| `lib/payer.ts` | Finds a buyer or reference in a bank description |
+| `lib/invoice.ts` | Adds an invoice |
 | `lib/tracing.ts` | Future AGI tracing |
 | `proxy.ts` | The shared password |
 | `app/` | The one screen |
@@ -212,9 +230,9 @@ TypeScript, Next.js, SQLite (libSQL, hosted on Turso), Claude API (`claude-opus-
 - A backdated reply is judged against today's balance, not the balance on that day.
 - Settled verdicts are history and are not reopened by later statements.
 - Promise dates are read in English only.
-- Invoices come from `npm run seed`. There is no screen to add them yet.
-- One transfer that covers two invoices, or a payment reduced by tax deducted at source (TDS), is marked contradicted. The owner has to sort it out outside Credora.
-- A wrong match cannot be undone in the app.
+- Invoices are added one at a time, and cannot be edited or deleted yet.
+- The statement reader has been tested on made-up layouts, not on a real bank's file.
+- A buyer whose name the bank shortens is not recognised, so those payments go to the owner.
 
 ## Out of scope
 
