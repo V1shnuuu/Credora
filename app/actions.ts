@@ -4,8 +4,10 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { decideMessage } from "../lib/messages.ts";
 import { readScreenshot } from "../lib/image.ts";
+import { addInvoice } from "../lib/invoice.ts";
 import { handleReply } from "../lib/reply.ts";
 import { agent, db } from "../lib/server.ts";
+import { acceptPayment, undoMatch } from "../lib/settle.ts";
 import { importStatement } from "../lib/statement.ts";
 
 export type Result = { error: string | null };
@@ -44,8 +46,23 @@ export async function addStatement(form: FormData): Promise<Result> {
   return attempt(async () => {
     const file = form.get("file");
     if (!(file instanceof File)) throw new Error("Choose a CSV file.");
-    importStatement(db(), await file.text(), field(form, "through"));
+    const columns = { date: field(form, "date"), description: field(form, "description"), amount: field(form, "amount") };
+    importStatement(db(), await file.text(), columns, field(form, "through"));
   });
+}
+
+export async function createInvoice(form: FormData): Promise<Result> {
+  return attempt(() =>
+    addInvoice(db(), { ref: field(form, "ref"), buyer: field(form, "buyer"), total: field(form, "total"), credit: field(form, "credit"), due: field(form, "due") }),
+  );
+}
+
+export async function accept(form: FormData): Promise<Result> {
+  return attempt(() => acceptPayment(db(), Number(field(form, "claim"))));
+}
+
+export async function undo(form: FormData): Promise<Result> {
+  return attempt(() => undoMatch(db(), Number(field(form, "claim"))));
 }
 
 export async function decide(form: FormData): Promise<Result> {

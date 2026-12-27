@@ -14,6 +14,17 @@ export function isDate(text: string): boolean {
   return !Number.isNaN(time) && toIso(time) === text;
 }
 
+/** Reads a date the way Indian banks write it, always day first. Null when it is not a real date. */
+export function readBankDate(text: string): string | null {
+  if (isDate(text)) return text;
+  const parts = /^(\d{1,2})[/ -](\d{1,2}|[a-z]{3})[/ -](\d{4}|\d{2})$/i.exec(text);
+  if (!parts) return null;
+  const [, day, monthText, yearText] = parts as unknown as [string, string, string, string];
+  const month = /^\d/.test(monthText) ? Number(monthText) : MONTHS.indexOf(monthText.toLowerCase()) + 1;
+  const date = `${yearText.length === 2 ? "20" + yearText : yearText}-${String(month).padStart(2, "0")}-${day.padStart(2, "0")}`;
+  return isDate(date) ? date : null;
+}
+
 function calendarDate(day: string, month: string, year: string | undefined, received: string): string {
   const build = (y: number) => `${y}-${String(MONTHS.indexOf(month.slice(0, 3)) + 1).padStart(2, "0")}-${day.padStart(2, "0")}`;
   if (year) return build(Number(year));

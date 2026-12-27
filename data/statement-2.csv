@@ -1,3 +1,3 @@
-date,utr,amount,payer
-2026-12-26,UTR7004,27350,Nilgiri Foods
-2026-12-28,UTR7005,60000,Harbor Hardware
+Date,Description,Amount received
+2026-12-26,IMPS UTR7004 NILGIRI FOODS,"27,350.00"
+2026-12-28,NEFT UTR7005 HARBOR HARDWARE,"60,000.00"

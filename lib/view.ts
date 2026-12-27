@@ -1,6 +1,7 @@
 import { whatWouldSettle } from "./evidence.ts";
 import type { Screenshot } from "./image.ts";
-import { all, balance, one, type Claim, type Db, type Invoice, type Message, type Payment, type Verdict } from "./db.ts";
+import { namedBuyer } from "./payer.ts";
+import { all, balance, buyers, one, type Claim, type Db, type Invoice, type Message, type Payment, type Verdict } from "./db.ts";
 
 export type ClaimRow = Claim & { buyer: string; received: string; text: string; pending: number };
 
@@ -28,7 +29,7 @@ export function claimDetail(db: Db, id: number) {
     record: buyerRecord(db, claim.buyer),
     screenshot: one<{ type: Screenshot["type"] | null; data: string | null }>(db, "SELECT screenshot_type AS type, screenshot_data AS data FROM replies WHERE id = ?", claim.reply_id),
     messages: all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id", id),
-    payments: all<Payment>(db, "SELECT * FROM payments WHERE utr = ? OR invoice_ref = ? OR (payer = ? AND invoice_ref IS NULL) ORDER BY date", claim.utr, claim.invoice_ref, claim.buyer),
+    payments: relatedPayments(db, claim),
   };
 }
 
@@ -56,6 +57,18 @@ export function overview(db: Db) {
     unproven: sum(invoices.filter(({ ref }) => saidPaid.has(ref))),
     pending: one<{ count: number }>(db, "SELECT COUNT(*) AS count FROM messages WHERE status = 'pending'").count,
   };
+}
+
+/** The payment this verdict rests on, those that settle the invoice, and this buyer's payments that match nothing yet. */
+function relatedPayments(db: Db, claim: ClaimRow) {
+  const known = buyers(db);
+  return all<Payment & { matched_to: string | null }>(
+    db,
+    `SELECT payments.*, (SELECT group_concat(invoice_ref, ', ') FROM allocations WHERE payment_id = payments.id) AS matched_to FROM payments
+      WHERE payments.id = ? OR payments.id IN (SELECT payment_id FROM allocations WHERE invoice_ref = ?) OR NOT EXISTS (SELECT 1 FROM allocations WHERE payment_id = payments.id)
+      ORDER BY date`,
+    claim.payment_id, claim.invoice_ref,
+  ).filter(({ id, matched_to, description }) => id === claim.payment_id || matched_to !== null || namedBuyer(description, known) === claim.buyer);
 }
 
 function invoiceSum(db: Db, ref: string) {

@@ -1,41 +1,92 @@
-import { all, balance, type Claim, type Db, type Payment, type Verdict } from "./db.ts";
+import { all, balance, buyers, one, transaction, type Allocation, type Claim, type Db, type Payment, type Verdict } from "./db.ts";
+import { draftMessages } from "./messages.ts";
 import { formatRupees } from "./money.ts";
+import { mentions, namedBuyer } from "./payer.ts";
 
-type Outcome = { verdict: Verdict; reason: string };
+/** `payment_id` is the bank payment a verdict rests on: one that was matched, or one the owner may accept. */
+type Outcome = { verdict: Verdict; reason: string; payment_id: number | null };
 type OpenClaim = Claim & { buyer: string; received: string };
 
-function allocate(db: Db, utr: string, ref: string): void {
-  db.prepare("UPDATE payments SET invoice_ref = ? WHERE utr = ?").run(ref, utr);
+/** The largest shortfall that may be tax deducted at source, as a share of the balance. */
+const TDS_LIMIT = 0.1;
+
+const outcome = (verdict: Verdict, reason: string, payment_id: number | null = null): Outcome => ({ verdict, reason, payment_id });
+
+function allocate(db: Db, paymentId: number, ref: string, amount: number): void {
+  db.prepare("INSERT INTO allocations (payment_id, invoice_ref, amount) VALUES (?, ?, ?)").run(paymentId, ref, amount);
+}
+
+function allocations(db: Db, paymentId: number): Allocation[] {
+  return all(db, "SELECT * FROM allocations WHERE payment_id = ? ORDER BY invoice_ref", paymentId);
+}
+
+function paymentsWithReference(db: Db, utr: string): Payment[] {
+  return all<Payment>(db, "SELECT * FROM payments WHERE instr(upper(description), upper(?)) > 0", utr).filter(({ description }) => mentions(description, utr));
+}
+
+/** Matches one transfer to every invoice the same reply claims it paid, if it equals their balances exactly. */
+function judgeSharedTransfer(db: Db, claim: OpenClaim, payment: Payment, refs: string[], found: string): Outcome {
+  const owed = refs.map((ref) => ({ ref, due: balance(db, ref) }));
+  const list = refs.join(" and ");
+  const stated = claim.amount === null || claim.amount === payment.amount || claim.amount === balance(db, claim.invoice_ref!);
+  const total = owed.reduce((sum, { due }) => sum + due, 0);
+  if (!stated || total !== payment.amount || owed.some(({ due }) => due === 0))
+    return outcome("escalated", `${found} It is claimed for ${list}, which owe ${formatRupees(total)} together.`);
+  for (const { ref, due } of owed) allocate(db, payment.id, ref, due);
+  return outcome("proven", `${found} It pays ${list} in full.`, payment.id);
 }
 
 function judgePaid(db: Db, claim: OpenClaim): Outcome {
-  if (!claim.utr) return { verdict: "open", reason: "No reference number was given." };
+  if (!claim.utr) return outcome("open", "No reference number was given.");
   const ref = claim.invoice_ref!;
-  const [payment] = all<Payment>(db, "SELECT * FROM payments WHERE utr = ?", claim.utr);
-  if (!payment) return { verdict: "open", reason: `Reference ${claim.utr} is not in any uploaded statement.` };
-  if (payment.payer !== claim.buyer)
-    return { verdict: "contradicted", reason: `Reference ${claim.utr} is a payment from ${payment.payer}.` };
-  if (payment.invoice_ref && payment.invoice_ref !== ref)
-    return { verdict: "contradicted", reason: `Reference ${claim.utr} already paid invoice ${payment.invoice_ref}.` };
-  const found = `Statement shows ${formatRupees(payment.amount)} on ${payment.date} with reference ${payment.utr}.`;
+  const [payment, second] = paymentsWithReference(db, claim.utr);
+  if (!payment) return outcome("open", `Reference ${claim.utr} is not in any uploaded statement.`);
+  if (second) return outcome("escalated", `More than one bank payment mentions reference ${claim.utr}.`);
+  const payer = namedBuyer(payment.description, buyers(db));
+  if (payer !== null && payer !== claim.buyer) return outcome("contradicted", `Reference ${claim.utr} is a payment from ${payer}.`);
+  const found = `Statement shows ${formatRupees(payment.amount)} on ${payment.date} with reference ${claim.utr}.`;
+
+  const used = allocations(db, payment.id);
+  const mine = used.find((allocation) => allocation.invoice_ref === ref);
+  if (mine) {
+    if (claim.amount !== null && claim.amount !== payment.amount && claim.amount !== mine.amount)
+      return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`);
+    return outcome("proven", found, payment.id);
+  }
+  if (used.length) return outcome("contradicted", `Reference ${claim.utr} already paid invoice ${used[0]!.invoice_ref}.`);
+  if (payer === null) return outcome("escalated", `${found} The bank's description does not name ${claim.buyer}.`, payment.id);
+
+  const refs = all<{ ref: string }>(
+    db,
+    "SELECT DISTINCT invoice_ref AS ref FROM claims WHERE reply_id = ? AND type = 'paid' AND utr = ? ORDER BY ref",
+    claim.reply_id, claim.utr,
+  ).map((row) => row.ref);
+  if (refs.length > 1) return judgeSharedTransfer(db, claim, payment, refs, found);
+
   if (claim.amount !== null && claim.amount !== payment.amount)
-    return { verdict: "contradicted", reason: `${found} The buyer said ${formatRupees(claim.amount)}.` };
-  if (payment.invoice_ref === ref) return { verdict: "proven", reason: found };
+    return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`);
   const due = balance(db, ref);
-  if (claim.amount === null && payment.amount !== due)
-    return { verdict: "contradicted", reason: `${found} The balance was ${formatRupees(due)}.` };
-  if (payment.amount > due) return { verdict: "escalated", reason: `${found} That is more than the balance.` };
-  allocate(db, payment.utr, ref);
-  return { verdict: "proven", reason: found };
+  if (claim.amount === null && payment.amount !== due) {
+    const short = due - payment.amount;
+    if (short > 0 && short <= due * TDS_LIMIT) {
+      const share = Math.round((1000 * short) / due) / 10;
+      return outcome("escalated", `${found} That is ${formatRupees(short)} (${share}%) short of the balance. It may be tax deducted at source (TDS).`, payment.id);
+    }
+    return outcome("contradicted", `${found} The balance was ${formatRupees(due)}.`);
+  }
+  if (payment.amount > due) return outcome("escalated", `${found} That is more than the balance.`);
+  allocate(db, payment.id, ref, payment.amount);
+  return outcome("proven", found, payment.id);
 }
 
-/** The first payment of the promised amount that this buyer made after the promised date and that no invoice has used. */
+const UNUSED = "NOT EXISTS (SELECT 1 FROM allocations WHERE payment_id = payments.id)";
+
+/** The first unused payment of the promised amount that this buyer made after the promised date. */
 export function latePayment(db: Db, claim: Claim & { buyer: string }): Payment | undefined {
-  return all<Payment>(
-    db,
-    "SELECT * FROM payments WHERE payer = ? AND amount = ? AND date > ? AND invoice_ref IS NULL ORDER BY date LIMIT 1",
-    claim.buyer, claim.amount, claim.date,
-  )[0];
+  const known = buyers(db);
+  return all<Payment>(db, `SELECT * FROM payments WHERE amount = ? AND date > ? AND ${UNUSED} ORDER BY date`, claim.amount, claim.date).find(
+    ({ description }) => namedBuyer(description, known) === claim.buyer,
+  );
 }
 
 /** True when the same payment would also fit this buyer's promise on another invoice. */
@@ -48,42 +99,50 @@ function fitsAnotherPromise(db: Db, claim: OpenClaim, payment: Payment): boolean
 }
 
 function judgePromise(db: Db, claim: OpenClaim): Outcome {
-  if (!claim.date) return { verdict: "escalated", reason: "The promise has no clear date." };
+  if (!claim.date) return outcome("escalated", "The promise has no clear date.");
   const ref = claim.invoice_ref!;
   const amount = formatRupees(claim.amount!);
-  const [payment, second] = all<Payment>(
+  const known = buyers(db);
+  const inTime = all<Payment>(
     db,
-    "SELECT * FROM payments WHERE payer = ? AND amount = ? AND date BETWEEN ? AND ? AND (invoice_ref IS NULL OR invoice_ref = ?) ORDER BY date",
-    claim.buyer, claim.amount, claim.received, claim.date, ref,
+    "SELECT * FROM payments WHERE amount = ? AND date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM allocations WHERE payment_id = payments.id AND invoice_ref != ?) ORDER BY date",
+    claim.amount, claim.received, claim.date, ref,
   );
-  if (second) return { verdict: "escalated", reason: `More than one payment of ${amount} could keep this promise.` };
+  const [payment, second] = inTime.filter(({ description }) => namedBuyer(description, known) === claim.buyer);
+  if (second) return outcome("escalated", `More than one payment of ${amount} could keep this promise.`);
   if (payment) {
-    const found = `${amount} arrived on ${payment.date} with reference ${payment.utr}.`;
-    if (payment.invoice_ref === ref) return { verdict: "proven", reason: found };
-    if (fitsAnotherPromise(db, claim, payment)) return { verdict: "escalated", reason: `${found} It also fits a promise on another invoice.` };
-    if (payment.amount > balance(db, ref)) return { verdict: "escalated", reason: `${found} That is more than the balance.` };
-    allocate(db, payment.utr, ref);
-    return { verdict: "proven", reason: found };
+    const found = `${amount} arrived on ${payment.date}: "${payment.description}".`;
+    if (allocations(db, payment.id).length) return outcome("proven", found, payment.id);
+    if (fitsAnotherPromise(db, claim, payment)) return outcome("escalated", `${found} It also fits a promise on another invoice.`);
+    if (payment.amount > balance(db, ref)) return outcome("escalated", `${found} That is more than the balance.`);
+    allocate(db, payment.id, ref, payment.amount);
+    return outcome("proven", found, payment.id);
   }
   const [coverage] = all<{ through: string }>(db, "SELECT through FROM coverage");
-  if (!coverage || coverage.through < claim.date) return { verdict: "open", reason: `Waiting for a statement that covers ${claim.date}.` };
+  if (!coverage || coverage.through < claim.date) return outcome("open", `Waiting for a statement that covers ${claim.date}.`);
+  const nameless = inTime.find(({ id, description }) => namedBuyer(description, known) === null && !allocations(db, id).length);
+  if (nameless)
+    return outcome("escalated", `${amount} arrived on ${nameless.date}, but the bank's description does not name ${claim.buyer}: "${nameless.description}".`, nameless.id);
   const late = latePayment(db, claim);
   const missed = `Uploaded statements show no payment of ${amount} by ${claim.date}.`;
-  return { verdict: "contradicted", reason: late ? `${missed} One arrived later, on ${late.date}, with reference ${late.utr}.` : missed };
+  return outcome("contradicted", late ? `${missed} One arrived later, on ${late.date}.` : missed);
 }
 
 function judgeWrongAmount(db: Db, claim: OpenClaim): Outcome {
   const due = balance(db, claim.invoice_ref!);
-  const recalculated = `The balance recalculates to ${formatRupees(due)}.`;
-  return claim.amount === due ? { verdict: "proven", reason: recalculated } : { verdict: "escalated", reason: recalculated };
+  return outcome(claim.amount === due ? "proven" : "escalated", `The balance recalculates to ${formatRupees(due)}.`);
 }
 
 const JUDGES = {
   paid: judgePaid,
   promise: judgePromise,
   wrong_amount: judgeWrongAmount,
-  other: (): Outcome => ({ verdict: "escalated", reason: "Only the owner can answer this." }),
+  other: () => outcome("escalated", "Only the owner can answer this."),
 };
+
+function setVerdict(db: Db, claimId: number, { verdict, reason, payment_id }: Outcome): void {
+  db.prepare("UPDATE claims SET verdict = ?, reason = ?, payment_id = ? WHERE id = ?").run(verdict, reason, payment_id, claimId);
+}
 
 /** Re-judges every open claim. Reference numbers are judged before promises because they are stronger evidence. */
 export function settle(db: Db): void {
@@ -92,8 +151,34 @@ export function settle(db: Db): void {
     "SELECT claims.*, replies.buyer, replies.received FROM claims JOIN replies ON replies.id = claims.reply_id WHERE verdict = 'open' ORDER BY type != 'paid', claims.id",
   );
   for (const claim of open) {
-    const { verdict, reason } = JUDGES[claim.type](db, claim);
-    if (verdict === claim.verdict && reason === claim.reason) continue;
-    db.prepare("UPDATE claims SET verdict = ?, reason = ? WHERE id = ?").run(verdict, reason, claim.id);
+    const result = JUDGES[claim.type](db, claim);
+    if (result.verdict !== claim.verdict || result.reason !== claim.reason) setVerdict(db, claim.id, result);
   }
+}
+
+/** The owner accepts the payment an escalated claim points to, for whatever amount arrived. */
+export function acceptPayment(db: Db, claimId: number): void {
+  transaction(db, () => {
+    const claim = one<Claim>(db, "SELECT * FROM claims WHERE id = ?", claimId);
+    if (claim.verdict !== "escalated" || claim.payment_id === null) throw new Error("This claim has no payment to accept.");
+    const payment = one<Payment>(db, "SELECT * FROM payments WHERE id = ?", claim.payment_id);
+    if (allocations(db, payment.id).length) throw new Error("That payment has since been matched to an invoice.");
+    if (payment.amount > balance(db, claim.invoice_ref!)) throw new Error("That payment is now more than the invoice's balance.");
+    allocate(db, payment.id, claim.invoice_ref!, payment.amount);
+    setVerdict(db, claim.id, outcome("proven", `${claim.reason} You accepted it.`, payment.id));
+    draftMessages(db);
+  });
+}
+
+/** The owner takes back a match. The payment is free again, and every claim that rested on it goes to the owner. */
+export function undoMatch(db: Db, claimId: number): void {
+  transaction(db, () => {
+    const claim = one<Claim>(db, "SELECT * FROM claims WHERE id = ?", claimId);
+    if (claim.verdict !== "proven" || claim.payment_id === null) throw new Error("This claim has no match to undo.");
+    db.prepare("DELETE FROM allocations WHERE payment_id = ?").run(claim.payment_id);
+    for (const { id } of all<Claim>(db, "SELECT * FROM claims WHERE verdict = 'proven' AND payment_id = ?", claim.payment_id))
+      setVerdict(db, id, outcome("escalated", "You undid the match with this payment."));
+    settle(db);
+    draftMessages(db);
+  });
 }

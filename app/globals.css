@@ -31,8 +31,8 @@ summary, button { display: inline-block; min-height: 48px; padding: 11px 20px; f
 summary { list-style: none; }
 summary::-webkit-details-marker { display: none; }
 .actions details:not([open]) summary { color: var(--deep); background: #fff; border-color: #fff; }
-.actions details:nth-child(2):not([open]) summary { color: #fff; background: transparent; }
-.actions details:not([open]) summary:hover { color: var(--deep); background: #d7e5dd; border-color: #d7e5dd; }
+.actions details + details:not([open]) summary { color: #fff; background: transparent; }
+.actions details:not([open]) summary:hover, .actions details + details:not([open]) summary:hover { color: var(--deep); background: #d7e5dd; border-color: #d7e5dd; }
 button:hover { background: var(--deep); border-color: var(--deep); }
 button:disabled { opacity: 0.6; cursor: wait; }
 button.quiet { color: var(--action); background: transparent; }
@@ -96,6 +96,11 @@ figcaption { margin-top: 8px; font-size: 14px; color: var(--soft); }
 .settle { padding-block: 18px; color: #fff; background: var(--deep); }
 .settle h3 { color: #bcd2c7; margin-bottom: 2px; font-weight: 500; }
 .settle p { font-size: 18px; font-weight: 700; }
+.match { margin-top: 12px; }
+.settle button.quiet { color: #fff; border-color: #fff; }
+.settle button.quiet:hover { color: var(--deep); background: #fff; border-color: #fff; }
+.settle .problem { color: #fff; background: transparent; padding: 0; font-weight: 400; font-size: 16px; }
+.settle :focus-visible { outline-color: #fff; }
 .reply { padding-block: 24px; }
 .message { padding-bottom: 12px; }
 .message p { font-size: 18px; max-width: 65ch; }

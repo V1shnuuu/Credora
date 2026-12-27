@@ -13,7 +13,7 @@ type DraftClaim = Claim & {
 
 const DRAFT_CLAIMS = `SELECT claims.*, replies.buyer,
   latest.verdict AS message_verdict, latest.status AS message_status, latest.body AS message_body,
-  total - credit - (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE payments.invoice_ref = invoices.ref) AS balance
+  total - credit - (SELECT COALESCE(SUM(amount), 0) FROM allocations WHERE allocations.invoice_ref = invoices.ref) AS balance
   FROM claims JOIN replies ON replies.id = claims.reply_id
   LEFT JOIN invoices ON invoices.ref = claims.invoice_ref
   LEFT JOIN messages AS latest ON latest.id = (SELECT MAX(id) FROM messages WHERE claim_id = claims.id)
@@ -40,7 +40,7 @@ function body(db: Db, claim: DraftClaim): string {
       const amount = formatRupees(claim.amount!);
       const late = latePayment(db, claim);
       return late
-        ? `A payment of ${amount} arrived on ${late.date}, after the promised date of ${claim.date}. Please confirm that reference ${late.utr} is for invoice ${ref}.`
+        ? `A payment of ${amount} arrived on ${late.date}, after the promised date of ${claim.date}. Please confirm that it is for invoice ${ref}.`
         : `We have no payment of ${amount} for invoice ${ref} by ${claim.date}. The balance is ${due}. Please let us know when it will be paid.`;
     }
     case "wrong_amount:proven":

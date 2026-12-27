@@ -1,50 +1,65 @@
-import { isDate } from "./dates.ts";
-import { all, transaction, type Db, type Payment } from "./db.ts";
+import { parseCsv } from "./csv.ts";
+import { isDate, readBankDate } from "./dates.ts";
+import { all, transaction, type Db } from "./db.ts";
 import { draftMessages } from "./messages.ts";
 import { parseRupees } from "./money.ts";
 import { settle } from "./settle.ts";
 
-const HEADER = "date,utr,amount,payer";
+/** The names of the bank's columns that hold the date, the description and the money received. */
+export type Columns = { date: string; description: string; amount: string };
 
-type Row = Omit<Payment, "invoice_ref"> & { line: number };
+type Row = { date: string; amount: number; description: string; copy: number };
 
-/** Errors name the line, never its contents, because a statement is private. */
-function parseRow(text: string, line: number, through: string): Row {
-  const cells = text.split(",").map((cell) => cell.trim());
-  if (cells.length !== 4 || cells.some((cell) => !cell)) throw new Error(`Line ${line}: needs a date, utr, amount without commas, and payer.`);
-  const [date, utr, amountText, payer] = cells as [string, string, string, string];
-  if (!isDate(date)) throw new Error(`Line ${line}: the date is not a real date written as YYYY-MM-DD.`);
-  if (date > through) throw new Error(`Line ${line}: the date is after ${through}.`);
-  if (!/^\d+(\.\d{1,2})?$/.test(amountText)) throw new Error(`Line ${line}: the amount must be plain rupees, such as 42800 or 42800.50.`);
-  const amount = parseRupees(amountText);
-  if (amount === 0) throw new Error(`Line ${line}: the amount is zero.`);
-  return { line, date, utr: utr.toUpperCase(), amount, payer };
+/** Errors name the row, never its contents, because a statement is private. */
+function readRows(csv: string, columns: Columns, through: string): Row[] {
+  const [header, ...lines] = parseCsv(csv);
+  if (!header) throw new Error("The file is empty.");
+  const place = (name: string) => {
+    const at = header.indexOf(name);
+    if (!name || at < 0) throw new Error(`The first line has no column called "${name}".`);
+    return at;
+  };
+  const at = { date: place(columns.date), description: place(columns.description), amount: place(columns.amount) };
+  const seen = new Map<string, number>();
+  const rows: Row[] = [];
+  lines.forEach((cells, index) => {
+    const line = index + 2;
+    if (cells.every((cell) => !cell)) return;
+    if (cells.length !== header.length) throw new Error(`Row ${line}: has ${cells.length} columns, but the first line has ${header.length}.`);
+    // Money paid out has no amount in the received column.
+    if (!cells[at.amount]) return;
+    const date = readBankDate(cells[at.date]!);
+    if (!date) throw new Error(`Row ${line}: the date is not one of 2026-12-28, 28/12/2026, 28-12-26 or 28-Dec-2026.`);
+    if (date > through) throw new Error(`Row ${line}: the date is after ${through}.`);
+    const description = cells[at.description]!;
+    if (!description) throw new Error(`Row ${line}: the description is empty.`);
+    let amount: number;
+    try {
+      amount = parseRupees(cells[at.amount]!);
+    } catch {
+      throw new Error(`Row ${line}: the amount received is not a rupee amount.`);
+    }
+    if (amount === 0) return;
+    // Two payments can look the same, such as two cash deposits on one day. Numbering them keeps both.
+    const key = JSON.stringify([date, amount, description]);
+    const copy = (seen.get(key) ?? 0) + 1;
+    seen.set(key, copy);
+    rows.push({ date, amount, description, copy });
+  });
+  if (!rows.length) throw new Error("The statement has no money received, so it cannot show what arrived. Check the columns you chose.");
+  return rows;
 }
 
-/** Banks often print names in capitals, so a payer that differs from a buyer only in case or spacing is that buyer. */
-function sameNameAsBuyer(payer: string, buyers: string[]): string {
-  const plain = (name: string) => name.toLowerCase().replace(/\s+/g, " ");
-  return buyers.find((buyer) => plain(buyer) === plain(payer)) ?? payer;
-}
-
-/** Imports a bank statement that is complete up to `through`, then re-judges open claims. */
-export function importStatement(db: Db, csv: string, through: string): void {
-  const [header, ...lines] = csv.trim().split(/\r?\n/);
-  if (header !== HEADER) throw new Error(`The first line must be: ${HEADER}`);
-  if (!lines.length) throw new Error("The statement has no payments, so it cannot show what arrived.");
+/** Imports a bank statement that is complete up to `through`, then re-judges open claims. Rows seen before are left as they are. */
+export function importStatement(db: Db, csv: string, columns: Columns, through: string): void {
   if (!isDate(through)) throw new Error("Give the date the statement is complete up to.");
   const [covered] = all<{ through: string }>(db, "SELECT through FROM coverage");
   if (covered && through < covered.through) throw new Error(`Statements already cover up to ${covered.through}.`);
-  const buyers = all<{ buyer: string }>(db, "SELECT DISTINCT buyer FROM invoices").map(({ buyer }) => buyer);
-  const rows = lines.map((text, index) => parseRow(text, index + 2, through)).map((row) => ({ ...row, payer: sameNameAsBuyer(row.payer, buyers) }));
+  const rows = readRows(csv, columns, through);
 
   transaction(db, () => {
-    for (const row of rows) {
-      const [known] = all<Payment>(db, "SELECT * FROM payments WHERE utr = ?", row.utr);
-      if (!known) db.prepare("INSERT INTO payments (utr, date, amount, payer) VALUES (?, ?, ?, ?)").run(row.utr, row.date, row.amount, row.payer);
-      else if (known.date !== row.date || known.amount !== row.amount || known.payer !== row.payer)
-        throw new Error(`Line ${row.line}: this reference was already imported with different details.`);
-    }
+    const insert = db.prepare("INSERT INTO payments (date, amount, description, copy) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+    for (const { date, amount, description, copy } of rows) insert.run(date, amount, description, copy);
     db.prepare("INSERT INTO coverage (id, through) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET through = excluded.through").run(through);
     settle(db);
     draftMessages(db);

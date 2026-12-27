@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { ExtractedClaim } from "../lib/agent.ts";
-import { all, balance, openDb, type Claim, type ClaimType, type Invoice, type Message, type Payment } from "../lib/db.ts";
+import { all, balance, openDb, type Claim, type ClaimType, type Invoice, type Message } from "../lib/db.ts";
 import { recordClaims } from "../lib/reply.ts";
 import { seed } from "../lib/seed.ts";
 import { importStatement } from "../lib/statement.ts";
@@ -12,6 +12,7 @@ type Fields = { utr: string | null; rupees: number | null; date: string | null }
 
 const cases: Case[] = JSON.parse(readFileSync("data/replies.json", "utf8"));
 const fields: Record<string, Fields[]> = JSON.parse(readFileSync("data/expected-fields.json", "utf8"));
+const BANK = { date: "Date", description: "Description", amount: "Amount received" };
 const later = readFileSync("data/statement-2.csv", "utf8");
 
 /** The claims a correct extraction would give, so these tests need no model. */
@@ -48,6 +49,7 @@ function checkLedger(db: ReturnType<typeof openDb>, claimCount: number, label: s
 test("every ordered pair of replies keeps the ledger correct", () => {
   for (const first of cases) {
     for (const second of cases) {
+      if (second === first) continue; // The same reply twice is refused, which has its own test.
       const label = `${first.name} -> ${second.name}`;
       const db = openDb(":memory:");
       seed(db);
@@ -58,10 +60,10 @@ test("every ordered pair of replies keeps the ledger correct", () => {
       assert.deepEqual(verdicts(), expected, label);
       checkLedger(db, expected.length, label);
       const paid = [first, second].some((item) => item.expect.some((claim) => claim.type === "paid" && claim.verdict === "proven"));
-      const allocated = () => all<Payment>(db, "SELECT * FROM payments WHERE invoice_ref IS NOT NULL ORDER BY utr").map((payment) => `${payment.utr}:${payment.invoice_ref}`);
-      assert.deepEqual(allocated(), paid ? ["UTR7002:INV-101"] : [], label);
+      const allocated = () => all<{ found: string }>(db, "SELECT description || ':' || invoice_ref AS found FROM allocations JOIN payments ON payments.id = payment_id").map(({ found }) => found);
+      assert.deepEqual(allocated(), paid ? ["NEFT UTR7002 MEENAKSHI TEXTILES:INV-101"] : [], label);
 
-      importStatement(db, later, "2026-12-31");
+      importStatement(db, later, BANK, "2026-12-31");
       const after = [first, second].flatMap((item) => item.expect.map((claim) => (claim.verdict === "open" ? (AFTER[item.name] ?? "open") : claim.verdict)));
       assert.deepEqual(verdicts(), after, `${label}, after statement two`);
       checkLedger(db, expected.length, `${label}, after statement two`);

@@ -4,7 +4,7 @@ import { all, type ClaimType, type Db, type Message, type Verdict } from "../lib
 import { formatRupees } from "../lib/money.ts";
 import { db } from "../lib/server.ts";
 import { claimDetail, countVerdicts, listClaims, overview } from "../lib/view.ts";
-import { DecideForm, ReplyForm, StatementForm } from "./forms.tsx";
+import { DecideForm, InvoiceForm, MatchForm, ReplyForm, StatementForm } from "./forms.tsx";
 
 export const dynamic = "force-dynamic";
 /** Seconds. Checking one reply takes several Claude calls. */
@@ -71,11 +71,11 @@ function Detail({ store, id }: { store: Db; id: number }) {
               {payments.length === 0 && <p>No bank payment from this buyer is waiting to be matched.</p>}
               <ul className="rows">
                 {payments.map((payment) => (
-                  <li key={payment.utr}>
-                    <span><strong>{payment.utr}</strong> {payment.date}</span>
+                  <li key={payment.id}>
+                    <strong>{payment.date}</strong>
                     <strong className="money">{formatRupees(payment.amount)}</strong>
-                    <span>from {payment.payer}</span>
-                    <span className="money">{payment.invoice_ref ? `paid ${payment.invoice_ref}` : "not matched"}</span>
+                    <span>{payment.description}</span>
+                    <span className="money">{payment.matched_to ? `paid ${payment.matched_to}` : "not matched"}</span>
                   </li>
                 ))}
               </ul>
@@ -96,6 +96,8 @@ function Detail({ store, id }: { store: Db; id: number }) {
       <div className="settle">
         <h3>What would settle this</h3>
         <p>{settledBy}</p>
+        {claim.payment_id !== null && claim.verdict === "escalated" && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
+        {claim.payment_id !== null && claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
       </div>
 
       <div className="reply">
@@ -164,6 +166,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
             <details name="action">
               <summary>Upload statement</summary>
               <StatementForm />
+            </details>
+            <details name="action">
+              <summary>Add invoice</summary>
+              <InvoiceForm buyers={buyers} />
             </details>
           </div>
         </div>

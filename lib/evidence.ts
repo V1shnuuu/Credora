@@ -3,7 +3,8 @@ import { formatRupees } from "./money.ts";
 
 /** Says what evidence would settle a claim. `due` is the invoice's current balance. */
 export function whatWouldSettle(claim: Claim & { buyer: string; received: string }, due: number | null): string {
-  if (claim.verdict === "escalated") return "Your decision. No bank row or invoice can settle this one.";
+  if (claim.verdict === "escalated")
+    return claim.payment_id === null ? "Your decision. No bank row or invoice can settle this one." : "Your decision: accept the payment found, or leave it.";
   if (claim.verdict === "proven") return "Nothing more. The records already prove it.";
   if (claim.verdict === "contradicted")
     return claim.type === "paid"
