@@ -3,6 +3,8 @@ import Database from "libsql";
 /** A local file, `:memory:` or a hosted Turso database. All three behave the same. */
 export type Db = Database.Database;
 
+/** Where a claim's reference and amount were read. Neither is proof. */
+export type Source = "text" | "screenshot";
 export type ClaimType = "paid" | "promise" | "wrong_amount" | "other";
 export type Verdict = "open" | "proven" | "contradicted" | "escalated";
 
@@ -13,6 +15,7 @@ export type Claim = {
   reply_id: number;
   invoice_ref: string | null;
   type: ClaimType;
+  source: Source;
   quote: string;
   utr: string | null;
   amount: number | null;
@@ -32,8 +35,8 @@ DROP TABLE IF EXISTS invoices;
 CREATE TABLE invoices (ref TEXT PRIMARY KEY, buyer TEXT NOT NULL, total INTEGER NOT NULL, credit INTEGER NOT NULL, due TEXT NOT NULL);
 CREATE TABLE payments (utr TEXT PRIMARY KEY, date TEXT NOT NULL, amount INTEGER NOT NULL, payer TEXT NOT NULL, invoice_ref TEXT REFERENCES invoices(ref));
 CREATE TABLE coverage (id INTEGER PRIMARY KEY CHECK (id = 1), through TEXT NOT NULL);
-CREATE TABLE replies (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL, text TEXT NOT NULL, received TEXT NOT NULL);
-CREATE TABLE claims (id INTEGER PRIMARY KEY, reply_id INTEGER NOT NULL REFERENCES replies(id), invoice_ref TEXT REFERENCES invoices(ref), type TEXT NOT NULL, quote TEXT NOT NULL, utr TEXT, amount INTEGER, date TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE replies (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL, text TEXT NOT NULL, received TEXT NOT NULL, screenshot_type TEXT, screenshot_data TEXT);
+CREATE TABLE claims (id INTEGER PRIMARY KEY, reply_id INTEGER NOT NULL REFERENCES replies(id), invoice_ref TEXT REFERENCES invoices(ref), type TEXT NOT NULL, source TEXT NOT NULL, quote TEXT NOT NULL, utr TEXT, amount INTEGER, date TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL);
 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, claim_id INTEGER NOT NULL REFERENCES claims(id), verdict TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL);
 `;
 

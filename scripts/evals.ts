@@ -44,7 +44,7 @@ async function run(agent: Agent, evaluator: Evaluator, test: Case): Promise<Resu
   const result: Result = { verdicts: false, fields: false, groundedness: null, notes: [] };
   const db = openDb(":memory:");
   seed(db);
-  const reply = { buyer: test.buyer, text: test.text, received: "2026-12-24" };
+  const reply = { buyer: test.buyer, text: test.text, received: "2026-12-24", screenshot: null };
 
   let claims: ExtractedClaim[];
   try {

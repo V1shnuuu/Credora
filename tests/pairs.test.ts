@@ -18,7 +18,7 @@ const later = readFileSync("data/statement-2.csv", "utf8");
 const scripted = (item: Case): ExtractedClaim[] =>
   item.expect.map((claim, index) => {
     const field = fields[item.name]?.[index] ?? { utr: null, rupees: null, date: null };
-    return { type: claim.type, invoice_ref: claim.invoice, quote: item.text, utr: field.utr, amount: field.rupees === null ? null : field.rupees * 100, date: field.date };
+    return { type: claim.type, source: "text", invoice_ref: claim.invoice, quote: item.text, utr: field.utr, amount: field.rupees === null ? null : field.rupees * 100, date: field.date };
   });
 
 /** What the open claims become once statement two covers 31 December. */
@@ -51,7 +51,7 @@ test("every ordered pair of replies keeps the ledger correct", () => {
       const label = `${first.name} -> ${second.name}`;
       const db = openDb(":memory:");
       seed(db);
-      for (const item of [first, second]) recordClaims(db, { buyer: item.buyer, text: item.text, received: "2026-12-24" }, scripted(item));
+      for (const item of [first, second]) recordClaims(db, { buyer: item.buyer, text: item.text, received: "2026-12-24", screenshot: null }, scripted(item));
 
       const expected = [...first.expect, ...second.expect].map((claim) => claim.verdict);
       const verdicts = () => all<Claim>(db, "SELECT * FROM claims ORDER BY id").map((claim) => claim.verdict as string);

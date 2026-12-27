@@ -57,6 +57,10 @@ export function ReplyForm({ buyers, today }: { buyers: string[]; today: string }
         What the buyer wrote
         <textarea name="text" rows={3} required placeholder="Paid INV-201 this morning, UTR7005" aria-describedby={error ? "reply-problem" : undefined} />
       </label>
+      <label>
+        Payment screenshot, if they sent one (PNG or JPEG, up to 2 MB)
+        <input type="file" name="screenshot" accept="image/png,image/jpeg" />
+      </label>
       {error && <Problem id="reply-problem">{error}</Problem>}
       <button disabled={pending}>{pending ? "Reading the reply…" : "Check reply"}</button>
     </form>

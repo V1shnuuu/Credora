@@ -23,55 +23,80 @@ function Quoted({ text, quote }: { text: string; quote: string }) {
   return <blockquote>{text.slice(0, at)}<mark>{quote}</mark>{text.slice(at + quote.length)}</blockquote>;
 }
 
+function Counted({ count, one, many }: { count: number; one: string; many: string }) {
+  return <li><strong>{count}</strong> {count === 1 ? one : many}</li>;
+}
+
 function Detail({ store, id }: { store: Db; id: number }) {
-  const { claim, messages, payments, invoice } = claimDetail(store, id);
+  const { claim, messages, payments, invoice, settledBy, record, screenshot } = claimDetail(store, id);
   const draft = messages.find((message) => message.status === "pending");
   return (
-    <section className="detail" id="claim" aria-labelledby="claim-title">
+    <section className={`detail edge-${claim.verdict}`} id="claim" aria-labelledby="claim-title">
       <header>
-        <VerdictTag verdict={claim.verdict} />
         <h2 id="claim-title">{claim.buyer}{claim.invoice_ref && ` · ${claim.invoice_ref}`}</h2>
+        <VerdictTag verdict={claim.verdict} />
       </header>
       <p className="reason">{claim.reason}</p>
 
-      <h3>What the buyer said</h3>
-      <Quoted text={claim.text} quote={claim.quote} />
-      <dl>
-        <div><dt>Claim</dt><dd>{TYPES[claim.type]}</dd></div>
-        <div><dt>Received</dt><dd>{claim.received}</dd></div>
-        {claim.utr && <div><dt>Reference</dt><dd>{claim.utr}</dd></div>}
-        {claim.amount !== null && <div><dt>Amount</dt><dd>{formatRupees(claim.amount)}</dd></div>}
-        {claim.date && <div><dt>Promised by</dt><dd>{claim.date}</dd></div>}
-      </dl>
+      <div className="sides">
+        <div>
+          <h3>The buyer says</h3>
+          <Quoted text={claim.text} quote={claim.quote} />
+          <dl>
+            <div><dt>Claim</dt><dd>{TYPES[claim.type]}</dd></div>
+            <div><dt>Received</dt><dd>{claim.received}</dd></div>
+            {claim.utr && <div><dt>Reference</dt><dd>{claim.utr}</dd></div>}
+            {claim.amount !== null && <div><dt>Amount</dt><dd>{formatRupees(claim.amount)}</dd></div>}
+            {claim.date && <div><dt>Promised by</dt><dd>{claim.date}</dd></div>}
+          </dl>
+          {screenshot.data && (
+            <figure>
+              <img src={`data:${screenshot.type};base64,${screenshot.data}`} alt="Payment screenshot sent by the buyer" />
+              <figcaption>
+                A screenshot is a claim, not proof.
+                {claim.source === "screenshot" && " The reference and amount above were read from it. Check that they match the image."}
+              </figcaption>
+            </figure>
+          )}
+        </div>
 
-      {invoice && (
-        <>
-          <h3>What the records show</h3>
-          {payments.length === 0 ? (
-            <p>No bank payment is matched to this claim or invoice.</p>
+        <div>
+          <h3>The records say</h3>
+          {!invoice ? (
+            <p>This is not about a payment or an amount, so there is no record to check.</p>
           ) : (
-            <div className="scroll">
-              <table>
-                <thead><tr><th>Date</th><th>Reference</th><th className="money">Amount</th><th>Payer</th><th>Matched to</th></tr></thead>
+            <>
+              {payments.length === 0 && <p>No bank payment from this buyer is waiting to be matched.</p>}
+              <ul className="rows">
+                {payments.map((payment) => (
+                  <li key={payment.utr}>
+                    <span><strong>{payment.utr}</strong> {payment.date}</span>
+                    <strong className="money">{formatRupees(payment.amount)}</strong>
+                    <span>from {payment.payer}</span>
+                    <span className="money">{payment.invoice_ref ? `paid ${payment.invoice_ref}` : "not matched"}</span>
+                  </li>
+                ))}
+              </ul>
+              <table className="sum">
+                <caption>{invoice.ref} today</caption>
                 <tbody>
-                  {payments.map((payment) => (
-                    <tr key={payment.utr}>
-                      <td>{payment.date}</td><td>{payment.utr}</td><td className="money">{formatRupees(payment.amount)}</td>
-                      <td>{payment.payer}</td><td>{payment.invoice_ref ?? "nothing"}</td>
-                    </tr>
-                  ))}
+                  <tr><th scope="row">Invoice total</th><td>{formatRupees(invoice.total)}</td></tr>
+                  <tr><th scope="row">Credit notes</th><td>−{formatRupees(invoice.credit)}</td></tr>
+                  <tr><th scope="row">Payments</th><td>−{formatRupees(invoice.paid)}</td></tr>
+                  <tr><th scope="row">Balance due</th><td>{formatRupees(invoice.balance)}</td></tr>
                 </tbody>
               </table>
-            </div>
+            </>
           )}
-          <p className="sum">
-            {formatRupees(invoice.total)} invoice − {formatRupees(invoice.credit)} credit − {formatRupees(invoice.paid)} paid ={" "}
-            <strong>{formatRupees(invoice.balance)} due now</strong>
-          </p>
-        </>
-      )}
+        </div>
+      </div>
 
-      <h3>What you can reply</h3>
+      <div className="settle">
+        <h3>What would settle this</h3>
+        <p>{settledBy}</p>
+      </div>
+
+      <h3>Your reply</h3>
       {messages.map((message) => (
         <div className="message" key={message.id}>
           <span className="status">{DECISIONS[message.status]}</span>
@@ -79,6 +104,14 @@ function Detail({ store, id }: { store: Db; id: number }) {
         </div>
       ))}
       {draft && <DecideForm key={claim.id} id={draft.id} />}
+
+      <h3>{claim.buyer} so far</h3>
+      <ul className="record">
+        <Counted count={record.paid_proven} one="payment claim proven" many="payment claims proven" />
+        <Counted count={record.paid_contradicted} one="payment claim contradicted" many="payment claims contradicted" />
+        <Counted count={record.promises_kept} one="promise kept" many="promises kept" />
+        <Counted count={record.promises_missed} one="promise missed" many="promises missed" />
+      </ul>
     </section>
   );
 }
@@ -118,10 +151,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
         </div>
 
         {total === 0 ? (
-          <p className="empty">
-            No claims yet. Try the reply “Paid INV-201 this morning, UTR7005” from Harbor Hardware. The claim stays open until a
-            bank statement shows that reference.
-          </p>
+          <section className="empty">
+            <h2>Start with something a buyer wrote</h2>
+            <ol>
+              <li><strong>Check a reply.</strong> Try “Paid INV-201 this morning, UTR7005” from Harbor Hardware, received 24 December 2026.</li>
+              <li><strong>See the verdict.</strong> It stays open, because no bank statement shows that reference yet.</li>
+              <li><strong>Upload a newer statement.</strong> The claim settles itself, and the reply to the buyer is redrafted.</li>
+            </ol>
+          </section>
         ) : (
           <div className="workspace">
             <nav aria-label="Claims">
@@ -141,7 +178,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ c
                       <span className="who">{item.buyer}{item.invoice_ref && ` · ${item.invoice_ref}`}</span>
                       <VerdictTag verdict={item.verdict} />
                       <span className="quote">{item.quote}</span>
-                      <span className="next">{item.pending ? "Reply needs your decision" : item.verdict === "open" ? "Waiting for a statement" : "Decided"}</span>
+                      <span className="next">
+                        {item.source === "screenshot" && "From a screenshot · "}
+                        {item.pending ? "Reply needs your decision" : item.verdict === "open" ? "Waiting for evidence" : "Decided"}
+                      </span>
                     </Link>
                   </li>
                 ))}

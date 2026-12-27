@@ -5,7 +5,7 @@ import { settle } from "./settle.ts";
 
 export function recordClaims(db: Db, reply: Reply, claims: ExtractedClaim[]): void {
   transaction(db, () => {
-    const { id } = one<{ id: number }>(db, "INSERT INTO replies (buyer, text, received) VALUES (?, ?, ?) RETURNING id", reply.buyer, reply.text, reply.received);
+    const { id } = one<{ id: number }>(db, "INSERT INTO replies (buyer, text, received, screenshot_type, screenshot_data) VALUES (?, ?, ?, ?, ?) RETURNING id", reply.buyer, reply.text, reply.received, reply.screenshot?.type ?? null, reply.screenshot?.data ?? null);
     for (const claim of claims) {
       if (claim.invoice_ref !== null) one(db, "SELECT ref FROM invoices WHERE ref = ? AND buyer = ?", claim.invoice_ref, reply.buyer);
       const due = claim.type === "promise" ? balance(db, claim.invoice_ref!) : null;
@@ -13,8 +13,8 @@ export function recordClaims(db: Db, reply: Reply, claims: ExtractedClaim[]): vo
       const amount = claim.amount ?? due;
       const [verdict, reason] = due === 0 ? ["escalated", "The invoice had no balance due when this was promised."] : ["open", ""];
       db.prepare(
-        "INSERT INTO claims (reply_id, invoice_ref, type, quote, utr, amount, date, verdict, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(id, claim.invoice_ref, claim.type, claim.quote, claim.utr, amount, claim.date, verdict, reason);
+        "INSERT INTO claims (reply_id, invoice_ref, type, source, quote, utr, amount, date, verdict, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(id, claim.invoice_ref, claim.type, claim.source, claim.quote, claim.utr, amount, claim.date, verdict, reason);
     }
     settle(db);
     draftMessages(db);

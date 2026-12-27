@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { decideMessage } from "../lib/messages.ts";
+import { readScreenshot } from "../lib/image.ts";
 import { handleReply } from "../lib/reply.ts";
 import { agent, db } from "../lib/server.ts";
 import { importStatement } from "../lib/statement.ts";
@@ -28,11 +29,14 @@ function field(form: FormData, name: string): string {
 }
 
 export async function addReply(form: FormData): Promise<Result> {
-  return attempt(() => {
+  return attempt(async () => {
+    const file = form.get("screenshot");
+    // A browser sends an empty file when none was chosen.
+    const screenshot = file instanceof File && file.size > 0 ? readScreenshot(new Uint8Array(await file.arrayBuffer())) : null;
     const traced = agent();
     // Vercel can pause the app once it has answered, so the traces are sent before that.
     after(() => traced.provider.forceFlush());
-    return handleReply(traced, db, { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received") });
+    return handleReply(traced, db, { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received"), screenshot });
   });
 }
 

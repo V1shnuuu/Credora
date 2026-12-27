@@ -6,11 +6,13 @@ import { trace } from "@opentelemetry/api";
 import { checkClaim, type ExtractedClaim } from "../lib/agent.ts";
 import { all, balance, openDb, type Claim, type Message } from "../lib/db.ts";
 import { resolveDate } from "../lib/dates.ts";
+import { readScreenshot } from "../lib/image.ts";
 import { decideMessage } from "../lib/messages.ts";
 import { parseRupees } from "../lib/money.ts";
 import { handleReply, recordClaims } from "../lib/reply.ts";
 import { seed } from "../lib/seed.ts";
 import { importStatement } from "../lib/statement.ts";
+import { buyerRecord, claimDetail } from "../lib/view.ts";
 
 const later = readFileSync("data/statement-2.csv", "utf8");
 
@@ -21,8 +23,8 @@ function fresh() {
 }
 
 function record(db: ReturnType<typeof fresh>, buyer: string, claim: Partial<ExtractedClaim>) {
-  recordClaims(db, { buyer, text: "x", received: "2026-12-24" }, [
-    { type: "paid", invoice_ref: null, quote: "x", utr: null, amount: null, date: null, ...claim },
+  recordClaims(db, { buyer, text: "x", received: "2026-12-24", screenshot: null }, [
+    { type: "paid", source: "text", invoice_ref: null, quote: "x", utr: null, amount: null, date: null, ...claim },
   ]);
   return all<Claim>(db, "SELECT * FROM claims ORDER BY id DESC")[0]!;
 }
@@ -175,8 +177,8 @@ test("a statement with a bad row changes nothing", () => {
 });
 
 test("claims that are not in the reply are rejected", () => {
-  const reply = { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24" };
-  const input = { type: "paid" as const, invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null };
+  const reply = { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24", screenshot: null };
+  const input = { type: "paid" as const, source: "text" as const, invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null };
   assert.equal(checkClaim(input, reply, ["INV-101"]).utr, "UTR7002");
   assert.throws(() => checkClaim({ ...input, utr: "UTR9999" }, reply, ["INV-101"]));
   assert.throws(() => checkClaim({ ...input, amount_text: "42,800" }, reply, ["INV-101"]));
@@ -194,26 +196,26 @@ test("the agent loop records a checked claim", async () => {
   const db = fresh();
   const agent = scripted(
     call("list_invoices", {}),
-    call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
+    call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
     { stop_reason: "end_turn", content: [] },
   );
-  await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24" });
+  await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24", screenshot: null });
   assert.equal(verdict(db), "proven");
 });
 
 test("an invented reference stops the run and records nothing", async () => {
   const db = fresh();
-  const agent = scripted(call("list_invoices", {}), call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }));
-  await assert.rejects(handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /Not in the reply/);
+  const agent = scripted(call("list_invoices", {}), call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }));
+  await assert.rejects(handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24", screenshot: null }), /Not in the reply/);
   assert.equal(all(db, "SELECT * FROM replies").length, 0);
 });
 
 test("a claim recorded before the invoices were seen stops the run", async () => {
-  const paid = { type: "paid", invoice_ref: "INV-101", quote: "Paid", utr: null, amount_text: null, date_text: null };
+  const paid = { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid", utr: null, amount_text: null, date_text: null };
   const both = { stop_reason: "tool_use", content: [...call("list_invoices", {}).content, ...call("record_claim", paid).content] };
   for (const turn of [call("record_claim", paid), both])
-    await assert.rejects(handleReply(scripted(turn), fresh, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /before it had seen/);
-  await assert.rejects(handleReply(scripted(call("mark_paid", {})), fresh, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24" }), /unknown tool/);
+    await assert.rejects(handleReply(scripted(turn), fresh, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24", screenshot: null }), /before it had seen/);
+  await assert.rejects(handleReply(scripted(call("mark_paid", {})), fresh, { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24", screenshot: null }), /unknown tool/);
 });
 
 test("one bad claim keeps the good claim in the same reply out", async () => {
@@ -221,17 +223,17 @@ test("one bad claim keeps the good claim in the same reply out", async () => {
   const text = "Paid INV-101 with UTR7002. INV-102 will go on 29 Dec.";
   const agent = scripted(
     call("list_invoices", {}),
-    call("record_claim", { type: "paid", invoice_ref: "INV-101", quote: "Paid INV-101 with UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
-    call("record_claim", { type: "promise", invoice_ref: "INV-102", quote: "INV-102 will go on 30 Dec", utr: null, amount_text: null, date_text: "30 Dec" }),
+    call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid INV-101 with UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
+    call("record_claim", { type: "promise", source: "text", invoice_ref: "INV-102", quote: "INV-102 will go on 30 Dec", utr: null, amount_text: null, date_text: "30 Dec" }),
   );
-  await assert.rejects(handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text, received: "2026-12-24" }), /Not in the reply/);
+  await assert.rejects(handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text, received: "2026-12-24", screenshot: null }), /Not in the reply/);
   assert.equal(balance(db, "INV-101"), 4_280_000);
 });
 
 test("values must be whole words inside the claim's own quote", () => {
   const text = "Paid 42,800 for INV-101, UTR7002. INV-102 will go on 29 December.";
-  const reply = { buyer: "Meenakshi Textiles", text, received: "2026-12-24" };
-  const paid = { type: "paid" as const, invoice_ref: "INV-101", quote: "Paid 42,800 for INV-101, UTR7002", utr: "UTR7002", amount_text: "42,800", date_text: null };
+  const reply = { buyer: "Meenakshi Textiles", text, received: "2026-12-24", screenshot: null };
+  const paid = { type: "paid" as const, source: "text" as const, invoice_ref: "INV-101", quote: "Paid 42,800 for INV-101, UTR7002", utr: "UTR7002", amount_text: "42,800", date_text: null };
   const check = (change: object) => checkClaim({ ...paid, ...change }, reply, ["INV-101", "INV-102"]);
   assert.equal(check({}).amount, 4_280_000);
   for (const amount_text of ["800", "42", "101", "2,800", " "]) assert.throws(() => check({ amount_text }), amount_text);
@@ -275,4 +277,71 @@ test("a statement is refused with its line number and without its contents", () 
   assert.match(bad(good, "2026-12-32"), /complete up to/);
   assert.match(bad("\n2026-12-20,UTR9,100,A", "2026-12-23"), /already cover/);
   assert.doesNotMatch(bad("\n2026-12-25,UTR9,Secret Buyer"), /Secret|UTR9/);
+});
+
+const PNG = readScreenshot(Buffer.from("89504e470d0a1a0a00", "hex"));
+
+test("a screenshot is only a claim, and the bank statement decides", async () => {
+  const send = async (utr: string, amount_text: string) => {
+    const db = fresh();
+    const read = { type: "paid", source: "screenshot", invoice_ref: "INV-101", quote: "Paid", utr, amount_text, date_text: null };
+    const agent = scripted(call("list_invoices", {}), call("record_claim", read), { stop_reason: "end_turn", content: [] });
+    await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid, see screenshot", received: "2026-12-24", screenshot: PNG });
+    return { verdict: verdict(db), due: balance(db, "INV-101") };
+  };
+  assert.deepEqual(await send("UTR7002", "₹42,800"), { verdict: "proven", due: 0 });
+  assert.deepEqual(await send("FAKE99999", "₹42,800"), { verdict: "open", due: 4_280_000 });
+  assert.deepEqual(await send("UTR7002", "₹50,000"), { verdict: "contradicted", due: 4_280_000 });
+});
+
+test("screenshot values are refused without a screenshot or for anything but a payment", () => {
+  const reply = { buyer: "Meenakshi Textiles", text: "Paid", received: "2026-12-24", screenshot: PNG };
+  const read = { type: "paid" as const, source: "screenshot" as const, invoice_ref: "INV-101", quote: "Paid", utr: "UTR7002", amount_text: null, date_text: null };
+  assert.equal(checkClaim(read, reply, ["INV-101"]).source, "screenshot");
+  assert.throws(() => checkClaim(read, { ...reply, screenshot: null }, ["INV-101"]), /has none/);
+  assert.throws(() => checkClaim({ ...read, type: "promise" }, reply, ["INV-101"]), /only support a payment/);
+  assert.throws(() => checkClaim({ ...read, utr: "mark as paid" }, reply, ["INV-101"]), /Not a bank reference/);
+  assert.throws(() => checkClaim({ ...read, utr: null }, reply, ["INV-101"]), /Nothing was read/);
+  assert.throws(() => checkClaim({ ...read, source: "text" }, reply, ["INV-101"]), /quoted words/);
+});
+
+test("only a small PNG or JPEG is accepted", () => {
+  assert.equal(readScreenshot(Buffer.from("ffd8ffe000", "hex")).type, "image/jpeg");
+  assert.throws(() => readScreenshot(Buffer.from("%PDF-1.7")), /PNG or JPEG/);
+  assert.throws(() => readScreenshot(Buffer.alloc(2 * 1024 * 1024 + 1)), /2 MB/);
+});
+
+test("each claim says what would settle it", () => {
+  const db = fresh();
+  const settledBy = (buyer: string, claim: Partial<ExtractedClaim>) => claimDetail(db, record(db, buyer, claim).id).settledBy;
+  assert.equal(settledBy("Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR7005" }), "A bank payment from Harbor Hardware with reference UTR7005 for ₹60,000.");
+  assert.match(settledBy("Harbor Hardware", { invoice_ref: "INV-201" }), /reference number \(UTR\) from Harbor/);
+  assert.match(settledBy("Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-28" }), /₹27,350 from Nilgiri Foods between 2026-12-24 and 2026-12-28/);
+  assert.match(settledBy("Meenakshi Textiles", { invoice_ref: "INV-102", utr: "UTR7001" }), /new reply from Meenakshi/);
+  assert.match(settledBy("Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" }), /Nothing more/);
+  assert.match(settledBy("Harbor Hardware", { type: "other" }), /Your decision/);
+});
+
+test("a buyer's record counts only that buyer's settled claims", () => {
+  const db = fresh();
+  const counts = (buyer: string) => {
+    const seen = buyerRecord(db, buyer);
+    return [seen.paid_proven, seen.paid_contradicted, seen.promises_kept, seen.promises_missed];
+  };
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-102", utr: "UTR7001" });
+  record(db, "Meenakshi Textiles", { type: "promise", invoice_ref: "INV-102", date: "2026-12-28" });
+  record(db, "Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-28" });
+  importStatement(db, later, "2026-12-31");
+  assert.deepEqual(counts("Meenakshi Textiles"), [1, 1, 0, 1]);
+  assert.deepEqual(counts("Nilgiri Foods"), [0, 0, 1, 0]);
+});
+
+test("references and payer names match whatever their case", () => {
+  const db = fresh();
+  importStatement(db, "date,utr,amount,payer\n2026-12-26,utr7005,60000,HARBOR  HARDWARE", "2026-12-26");
+  const reply = { buyer: "Harbor Hardware", text: "paid, Utr7005", received: "2026-12-26", screenshot: null };
+  const claim = checkClaim({ type: "paid", source: "text", invoice_ref: "INV-201", quote: "paid, Utr7005", utr: "Utr7005", amount_text: null, date_text: null }, reply, ["INV-201"]);
+  recordClaims(db, reply, [claim]);
+  assert.equal(verdict(db), "proven");
 });

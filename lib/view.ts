@@ -1,3 +1,5 @@
+import { whatWouldSettle } from "./evidence.ts";
+import type { Screenshot } from "./image.ts";
 import { all, balance, one, type Claim, type Db, type Invoice, type Message, type Payment, type Verdict } from "./db.ts";
 
 export type ClaimRow = Claim & { buyer: string; received: string; text: string; pending: number };
@@ -18,12 +20,29 @@ export function listClaims(db: Db, verdict: string | undefined): ClaimRow[] {
 
 export function claimDetail(db: Db, id: number) {
   const claim = one<ClaimRow>(db, `${CLAIMS} WHERE claims.id = ?`, id);
+  const invoice = claim.invoice_ref === null ? null : invoiceSum(db, claim.invoice_ref);
   return {
     claim,
+    invoice,
+    settledBy: whatWouldSettle(claim, invoice && invoice.balance),
+    record: buyerRecord(db, claim.buyer),
+    screenshot: one<{ type: Screenshot["type"] | null; data: string | null }>(db, "SELECT screenshot_type AS type, screenshot_data AS data FROM replies WHERE id = ?", claim.reply_id),
     messages: all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id", id),
-    payments: all<Payment>(db, "SELECT * FROM payments WHERE utr = ? OR invoice_ref = ? ORDER BY date", claim.utr, claim.invoice_ref),
-    invoice: claim.invoice_ref === null ? null : invoiceSum(db, claim.invoice_ref),
+    payments: all<Payment>(db, "SELECT * FROM payments WHERE utr = ? OR invoice_ref = ? OR (payer = ? AND invoice_ref IS NULL) ORDER BY date", claim.utr, claim.invoice_ref, claim.buyer),
   };
+}
+
+/** What the evidence has shown about this buyer so far. Counts only, never a score or a prediction. */
+export function buyerRecord(db: Db, buyer: string) {
+  return one<{ paid_proven: number; paid_contradicted: number; promises_kept: number; promises_missed: number }>(
+    db,
+    `SELECT COUNT(*) FILTER (WHERE type = 'paid' AND verdict = 'proven') AS paid_proven,
+      COUNT(*) FILTER (WHERE type = 'paid' AND verdict = 'contradicted') AS paid_contradicted,
+      COUNT(*) FILTER (WHERE type = 'promise' AND verdict = 'proven') AS promises_kept,
+      COUNT(*) FILTER (WHERE type = 'promise' AND verdict = 'contradicted') AS promises_missed
+      FROM claims JOIN replies ON replies.id = claims.reply_id WHERE buyer = ?`,
+    buyer,
+  );
 }
 
 function invoiceSum(db: Db, ref: string) {
