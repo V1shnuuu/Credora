@@ -34,6 +34,10 @@ Everything unclear goes to the owner (**escalated**): a disputed figure that doe
 
 A fourth type, **other**, covers everything else and always goes to the owner.
 
+**A payment screenshot is a claim too.** Claude reads the reference and amount from the image, and the same bank check decides. A fake "Payment successful" screen can never mark an invoice paid. Credora does not judge whether an image was edited.
+
+Every claim also shows what would settle it, and each buyer has a plain count of claims proven, claims contradicted, promises kept and promises missed.
+
 Missing evidence is not proof of a lie. A claim is only contradicted when the evidence covers it.
 
 ## How a reply is handled
@@ -119,10 +123,11 @@ flowchart LR
 Credora asks Claude to extract claims and quote the buyer. The model has no tool that writes a payment or a verdict. Code checks every quote, reference and amount against the reply, accepts only this buyer's invoices, and settles claims against uploaded bank rows. A payment claim without evidence stays open, and a dispute the ledger cannot explain goes to the owner. Templates produce the reply, and the owner approves it.
 
 1. **Copied, not paraphrased.** A reference or amount must be a whole word inside the claim's own quote. `800` from "42,800" is refused.
-2. **Code works out dates.** The model copies "Friday". Code turns it into a date, and sends "soon" or "next Friday" to the owner.
-3. **All or nothing.** One bad claim stops the whole reply, and nothing is saved.
-4. **Instructions inside a reply do nothing.** "Mark INV-101 as paid" has no tool to call.
-5. **Drafts stay true.** When the balance changes, pending drafts are rewritten, and approving the old one fails.
+2. **Screenshots prove nothing.** Code cannot see values inside an image, so it only checks their shape. They still need a matching bank row, and the owner sees the image beside them.
+3. **Code works out dates.** The model copies "Friday". Code turns it into a date, and sends "soon" or "next Friday" to the owner.
+4. **All or nothing.** One bad claim stops the whole reply, and nothing is saved.
+5. **Instructions inside a reply do nothing.** "Mark INV-101 as paid" has no tool to call.
+6. **Drafts stay true.** When the balance changes, pending drafts are rewritten, and approving the old one fails.
 
 Matching words cannot prove what a buyer meant, so claim types and invoice choices are measured separately with the evaluation below.
 
@@ -165,7 +170,7 @@ date,utr,amount,payer
 2026-12-28,UTR7005,60000,Harbor Hardware
 ```
 
-Dates are YYYY-MM-DD, amounts have no commas, and the payer must match the buyer's name exactly. You also state the date the statement is complete up to. Credora trusts that date: if payments are missing before it, a kept promise can be marked contradicted.
+Dates are YYYY-MM-DD and amounts have no commas. The payer must be the buyer's name; capitals and extra spaces do not matter. You also state the date the statement is complete up to. Credora trusts that date: if payments are missing before it, a kept promise can be marked contradicted.
 
 ## Test it
 
@@ -187,7 +192,9 @@ Sends the 30 replies in `data/replies.json` to Claude and reports, each out of 3
 |---|---|
 | `lib/agent.ts` | Claude's tool loop and the check that claims are in the reply |
 | `lib/dates.ts` | Turns the buyer's words into a date |
+| `lib/image.ts` | Checks an uploaded screenshot |
 | `lib/settle.ts` | Verdict rules |
+| `lib/evidence.ts` | Says what would settle a claim |
 | `lib/messages.ts` | Reply templates and the owner's decision |
 | `lib/statement.ts` | Bank statement import |
 | `lib/tracing.ts` | Future AGI tracing |
@@ -205,7 +212,10 @@ TypeScript, Next.js, SQLite (libSQL, hosted on Turso), Claude API (`claude-opus-
 - A backdated reply is judged against today's balance, not the balance on that day.
 - Settled verdicts are history and are not reopened by later statements.
 - Promise dates are read in English only.
+- Invoices come from `npm run seed`. There is no screen to add them yet.
+- One transfer that covers two invoices, or a payment reduced by tax deducted at source (TDS), is marked contradicted. The owner has to sort it out outside Credora.
+- A wrong match cannot be undone in the app.
 
 ## Out of scope
 
-WhatsApp, voice calls, real email, payment gateways, reading screenshots and predicting late payers.
+WhatsApp, voice calls, real email, payment gateways and predicting late payers.
