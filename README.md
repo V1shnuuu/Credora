@@ -245,4 +245,4 @@ TypeScript, Next.js, SQLite (libSQL, hosted on Turso), Claude API (`claude-opus-
 
 ## Out of scope
 
-WhatsApp, voice calls, real email, payment gateways and predicting late payers.
+Reading or sending WhatsApp messages by itself, voice calls, real email, payment gateways and predicting late payers.
