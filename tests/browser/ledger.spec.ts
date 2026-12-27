@@ -48,6 +48,7 @@ async function fillReply(page: Page, buyer: string, text: string) {
 async function reply(page: Page, buyer: string, text: string) {
   await fillReply(page, buyer, text);
   await submit(page, "Check reply");
+  await expect(dialog(page)).toBeHidden();
   await expect(page.locator("blockquote")).toHaveText(text);
 }
 
@@ -212,4 +213,41 @@ test("the screen fits every width, reads clearly and works by keyboard", async (
   await expect(dialog(page).getByLabel("What the buyer wrote")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
+});
+
+/** Names of the animations still running on the phone, the lock and the slip. */
+const moving = (page: Page) =>
+  page.evaluate(() => document.querySelector(".stage")!.getAnimations({ subtree: true }).filter(({ playState }) => playState === "running").map((animation) => (animation as CSSAnimation).animationName));
+
+test("the lock closes on proof, once, and never blocks the reply", async ({ page }) => {
+  await reply(page, "Harbor Hardware", "Paid INV-201 this morning, UTR7005");
+  await expect(page.locator(".pair")).toHaveClass("pair open");
+  await upload(page, "data/statement-2.csv", "2026-12-31");
+  await submit(page, "Upload statement");
+  await expect(page.locator(".pair")).toHaveClass("pair proven");
+  expect(await moving(page)).toContain("shut");
+  await page.getByRole("button", { name: "Approve reply" }).click({ timeout: 1000 });
+  await expect(page.locator(".figure")).toHaveText("₹60,000");
+  await expect.poll(() => moving(page)).toEqual([]);
+  await page.getByRole("button", { name: "Undo match" }).click();
+  await expect(page.locator(".pair")).toHaveClass("pair escalated");
+  await expect(page.locator(".figure")).toHaveText("No clear match");
+});
+
+test("approving a reply does not play the lock again", async ({ page }) => {
+  await reply(page, "Meenakshi Textiles", "Will pay INV-102 on 28 Dec");
+  await expect.poll(() => moving(page), { timeout: 8000 }).toEqual([]);
+  await page.getByRole("button", { name: "Approve reply" }).click();
+  await expect(page.getByRole("link", { name: "Open in WhatsApp" })).toBeVisible();
+  expect(await moving(page)).toEqual([]);
+});
+
+test("people who ask for less motion see the result at once", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await reply(page, "Harbor Hardware", "Paid INV-201 this morning, UTR7005");
+  await upload(page, "data/statement-2.csv", "2026-12-31");
+  await submit(page, "Upload statement");
+  await expect(page.locator(".pair")).toHaveClass("pair proven");
+  expect(await moving(page)).toEqual([]);
+  expect(await page.locator(".figure").textContent()).toBe("₹60,000");
 });

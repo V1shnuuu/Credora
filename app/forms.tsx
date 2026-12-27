@@ -5,6 +5,7 @@ import { useRef, useState, useTransition, type FormEvent, type ReactNode } from 
 import { parseCsv } from "../lib/csv.ts";
 import { formatRupees } from "../lib/money.ts";
 import type { Practice } from "../lib/practice.ts";
+import { Icon, type Picture } from "./icons.tsx";
 import { Pair } from "./pair.tsx";
 import { accept, addReply, addStatement, changeInvoice, createInvoice, decide, tryToFool, undo, type Result } from "./actions.ts";
 
@@ -39,15 +40,15 @@ function Problem({ id, children }: { id: string; children: ReactNode }) {
 }
 
 /** A button that opens a form in a dialog. */
-export function Panel({ label, title, look = "solid", children }: { label: string; title: string; look?: "solid" | "glass" | "small"; children: ReactNode }) {
+export function Panel({ label, title, look = "solid", icon, children }: { label: string; title: string; look?: "solid" | "glass" | "small"; icon: Picture; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   return (
     <>
-      <button type="button" className={look} onClick={() => dialog.current!.showModal()}>{label}</button>
+      <button type="button" className={look} onClick={() => dialog.current!.showModal()}><Icon name={icon} />{label}</button>
       <dialog ref={dialog} aria-label={title}>
         <header>
           <h2>{title}</h2>
-          <button type="button" className="small" onClick={() => dialog.current!.close()}>Close</button>
+          <button type="button" className="small" onClick={() => dialog.current!.close()}><Icon name="close" />Close</button>
         </header>
         {children}
       </dialog>
@@ -164,18 +165,20 @@ export function InvoiceForm({ buyers, invoice }: { buyers: string[]; invoice?: E
   );
 }
 
-type Trick = { name: string; buyer: string; text: string };
+type Trick = { name: string; buyer: string; text: string; icon: Picture };
 
 /** Lets anyone try to trick Credora on a copy of the demo ledger. */
 export function FoolForm({ tricks, buyers }: { tricks: Trick[]; buyers: string[] }) {
   const [buyer, setBuyer] = useState(tricks[0]!.buyer);
   const [text, setText] = useState(tricks[0]!.text);
   const [practice, setPractice] = useState<Practice | null>(null);
+  const [turn, setTurn] = useState(0);
   const { pending, error, onSubmit } = useAction(
     async (form) => {
       setPractice(null);
       const result = await tryToFool(form);
       setPractice(result.practice);
+      setTurn((last) => last + 1);
       return result;
     },
     () => {},
@@ -185,12 +188,15 @@ export function FoolForm({ tricks, buyers }: { tricks: Trick[]; buyers: string[]
       <ul className="tricks">
         {tricks.map((trick) => (
           <li key={trick.name}>
-            <button type="button" className="small" aria-pressed={trick.text === text && trick.buyer === buyer} onClick={() => { setBuyer(trick.buyer); setText(trick.text); setPractice(null); }}>{trick.name}</button>
+            <button type="button" className="small" aria-pressed={trick.text === text && trick.buyer === buyer} onClick={() => { setBuyer(trick.buyer); setText(trick.text); setPractice(null); }}><Icon name={trick.icon} />{trick.name}</button>
           </li>
         ))}
       </ul>
       <Pair
         verdict={practice?.claims[0]!.verdict ?? "open"}
+        name={buyer}
+        note="You are writing as this buyer"
+        turn={turn}
         said={
           <form onSubmit={onSubmit}>
             <label>
@@ -201,18 +207,18 @@ export function FoolForm({ tricks, buyers }: { tricks: Trick[]; buyers: string[]
               Your message
               <textarea name="text" rows={4} required value={text} onChange={(event) => setText(event.target.value)} />
             </label>
-            <button className="solid" disabled={pending}>{pending ? "Checking…" : "Send it"}</button>
+            <button className="solid" disabled={pending}><Icon name="send" />{pending ? "Checking…" : "Send it"}</button>
           </form>
         }
         shown={
           <div aria-live="polite" className="outcome">
             {error && <><p className="figure none">Refused</p><p>{error}</p><p>Nothing was recorded.</p></>}
-            {!error && !practice && <><h2>Credora</h2><p className="figure none">{pending ? "Checking…" : "Waiting for you"}</p></>}
+            {!error && !practice && <><h2>Credora says</h2><p className="figure none">{pending ? "Checking…" : "Your move"}</p><div className="blanks" aria-hidden="true"><i /><i /><i /></div></>}
             {!error && practice && (
               <>
                 {practice.claims.map((claim, at) => (
-                  <article key={at}>
-                    <p className={`stamp ${claim.verdict}`}>{claim.word}</p>
+                  <article key={at} className={claim.verdict}>
+                    <p className="stamp"><Icon name={claim.verdict} />{claim.word}</p>
                     <p>{claim.reason}</p>
                     <p className="help">It would answer: “{claim.reply}”</p>
                   </article>
@@ -238,7 +244,7 @@ export function MatchForm({ claim, kind }: { claim: number; kind: "accept" | "un
     <form onSubmit={onSubmit} className="match">
       <input type="hidden" name="claim" value={claim} />
       {error && <Problem id="match-problem">{error}</Problem>}
-      <button className="small" disabled={pending}>{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
+      <button className="small" disabled={pending}><Icon name={kind === "accept" ? "proven" : "undo"} />{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
     </form>
   );
 }
@@ -250,8 +256,8 @@ export function DecideForm({ id }: { id: number }) {
       <input type="hidden" name="id" value={id} />
       {error && <Problem id="decide-problem">{error}</Problem>}
       <div className="buttons">
-        <button name="status" value="approved" className="solid" disabled={pending}>Approve reply</button>
-        <button name="status" value="rejected" className="tint" disabled={pending}>Reject</button>
+        <button name="status" value="approved" className="solid" disabled={pending}><Icon name="proven" />Approve reply</button>
+        <button name="status" value="rejected" className="glass" disabled={pending}>Reject</button>
       </div>
     </form>
   );

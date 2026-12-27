@@ -1,15 +1,19 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ViewTransition } from "react";
 import { formatDay, today } from "../lib/dates.ts";
-import { buyers, type Db, type Message } from "../lib/db.ts";
+import { buyers, type Db, type Message, type Step } from "../lib/db.ts";
 import type { Entry } from "../lib/passbook.ts";
 import { formatRupees } from "../lib/money.ts";
 import { db } from "../lib/server.ts";
 import { claimDetail, countVerdicts, listClaims, overview } from "../lib/view.ts";
 import { claimTitle, nothingFound, verdictWord } from "../lib/words.ts";
+import { Amount } from "./amount.tsx";
 import { DecideForm, MatchForm, Panel, ReplyForm } from "./forms.tsx";
 import { Header } from "./header.tsx";
+import { Avatar, Icon, type Picture } from "./icons.tsx";
 import { Pair } from "./pair.tsx";
+import { Slide } from "./slide.tsx";
 
 export const dynamic = "force-dynamic";
 /** Seconds. Checking one reply takes several Claude calls. */
@@ -40,7 +44,7 @@ function Reply({ messages, claimId }: { messages: Message[]; claimId: number }) 
   const latest = messages.at(-1)!;
   const earlier = messages.slice(0, -1);
   return (
-    <section className="reply" aria-labelledby="reply-title">
+    <section className={`reply ${latest.status}`} aria-labelledby="reply-title">
       <div>
         <h2 id="reply-title">Your reply</h2>
         <p className="words">{latest.body}</p>
@@ -55,29 +59,38 @@ function Reply({ messages, claimId }: { messages: Message[]; claimId: number }) 
       {latest.status === "rejected" && <p className="decided">Rejected</p>}
       {latest.status === "approved" && (
         <div className="decided">
-          <p>Approved. You send it yourself.</p>
-          <a className="whatsapp" href={`https://wa.me/?text=${encodeURIComponent(latest.body)}`} target="_blank" rel="noreferrer">Open in WhatsApp</a>
+          <p><Icon name="proven" />Approved. You send it yourself.</p>
+          <a className="solid" href={`https://wa.me/?text=${encodeURIComponent(latest.body)}`} target="_blank" rel="noreferrer"><Icon name="send" />Open in WhatsApp</a>
         </div>
       )}
     </section>
   );
 }
 
+/** Who moved this claim along: the verdict itself, the buyer, the bank or the owner. */
+function stepIcon({ what, verdict }: Step): Picture {
+  if (verdict) return verdict;
+  if (what.startsWith("Buyer")) return "desk";
+  return what.startsWith("You") ? "person" : "bank";
+}
+
 function Detail({ store, id }: { store: Db; id: number }) {
   const { claim, messages, entries, bank, unmatched, steps, invoice, settledBy, record, screenshot } = claimDetail(store, id);
   return (
     <main id="claim">
-      <div className="heading">
-        <p className={`stamp ${claim.verdict}`}>{verdictWord(claim)}</p>
+      <div className={`heading ${claim.verdict}`}>
+        <p className="stamp"><Icon name={claim.verdict} />{verdictWord(claim)}</p>
         <h1>{claimTitle(claim)}</h1>
         <p className="reason">{claim.reason}</p>
       </div>
 
       <Pair
+        key={claim.verdict}
         verdict={claim.verdict}
+        name={claim.buyer}
+        note={formatDay(claim.received)}
         said={
           <>
-            <h2>{claim.buyer}, {formatDay(claim.received)}</h2>
             <Marked text={claim.text} quote={claim.quote} />
             {screenshot.data && (
               <figure>
@@ -91,15 +104,24 @@ function Detail({ store, id }: { store: Db; id: number }) {
           </>
         }
         shown={
-          <>
-            <h2>Bank{bank && `, ${formatDay(bank.date)}`}</h2>
-            {bank && <p className="figure">{formatRupees(bank.amount)}</p>}
-            {!bank && claim.type === "wrong_amount" && <p className="figure">{formatRupees(invoice!.balance)}</p>}
-            {!bank && claim.type !== "wrong_amount" && <p className="figure none">{nothingFound(claim)}</p>}
-            <p>{bank ? bank.description : `What would settle this: ${settledBy}`}</p>
-            {bank && claim.verdict === "escalated" && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
-            {bank && claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
-          </>
+          bank ? (
+            <>
+              <h2>Bank record</h2>
+              <p className="figure"><Amount paise={bank.amount} delay={900} /></p>
+              <p>{formatDay(bank.date)}</p>
+              <p>{bank.description}</p>
+              <div className="bars" aria-hidden="true" />
+              {claim.verdict === "escalated" && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
+              {claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
+            </>
+          ) : (
+            <>
+              <h2>Bank record</h2>
+              {claim.type === "wrong_amount" ? <p className="figure"><Amount paise={invoice!.balance} delay={900} /></p> : <p className="figure none">{nothingFound(claim)}</p>}
+              <div className="blanks" aria-hidden="true"><i /><i /></div>
+              <p>What would settle this: {settledBy}</p>
+            </>
+          )
         }
       />
 
@@ -120,7 +142,7 @@ function Detail({ store, id }: { store: Db; id: number }) {
         <section>
           <h2>What happened</h2>
           <ol className="steps">
-            {steps.map((step) => <li key={step.id} className={step.verdict ?? undefined}><span>{step.what}</span><small>{formatDay(step.day)}</small></li>)}
+            {steps.map((step) => <li key={step.id} className={step.verdict ?? undefined}><Icon name={stepIcon(step)} /><span>{step.what}</span><small>{formatDay(step.day)}</small></li>)}
           </ol>
           <p className="help">
             {claim.buyer} so far: {record.paid_proven} payment claims proven, {record.paid_contradicted} contradicted. {record.promises_kept} promises kept, {record.promises_missed} broken.
@@ -135,14 +157,26 @@ function Detail({ store, id }: { store: Db; id: number }) {
 function Start({ people }: { people: string[] }) {
   return (
     <main className="begin">
-      <h1>A buyer says they paid. Did they?</h1>
+      <div className="heading">
+        <h1>A buyer says they paid. Did they?</h1>
+        <p className="reason">Credora checks every reply against your bank statement, then drafts the answer.</p>
+        <Panel label="Check your first reply" title="Check a reply" icon="search"><ReplyForm buyers={people} today={today()} /></Panel>
+        <p className="help">Try the one shown here, received 24 December 2026.</p>
+      </div>
       <Pair
         verdict="open"
-        said={<><h2>Harbor Hardware</h2><blockquote>Paid INV-201 this morning, <mark>UTR7005</mark></blockquote></>}
-        shown={<><h2>Bank</h2><p className="figure none">Nothing yet</p><p>The claim stays open until a statement shows this reference.</p></>}
+        name="Harbor Hardware"
+        note="24 Dec 2026"
+        said={<blockquote>Paid INV-201 this morning, <mark>UTR7005</mark></blockquote>}
+        shown={
+          <>
+            <h2>Bank record</h2>
+            <p className="figure none">Nothing yet</p>
+            <div className="blanks" aria-hidden="true"><i /><i /></div>
+            <p>The lock stays open until a statement shows UTR7005.</p>
+          </>
+        }
       />
-      <p className="reason">Credora checks every reply against your bank statement and drafts the answer. Try this one, received 24 December 2026.</p>
-      <Panel label="Check your first reply" title="Check a reply" look="solid"><ReplyForm buyers={people} today={today()} /></Panel>
     </main>
   );
 }
@@ -160,7 +194,7 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
   return (
     <>
       <Header store={store} here="/" />
-      <div className="desk">
+      <Slide><div className="desk">
         {claims.length + counts.length > 0 && <nav className="queue" aria-label="Claims">
           <h2>{pending === 0 ? "Nothing needs you" : pending === 1 ? "1 reply to settle" : `${pending} replies to settle`}</h2>
           {counts.length > 1 && (
@@ -173,7 +207,8 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
             {claims.map((item) => (
               <li key={item.id}>
                 <Link href={`/?${filter}claim=${item.id}`} aria-current={String(item.id) === claim ? "true" : undefined}>
-                  <span className="who">{item.buyer}</span> <span className={`word ${item.verdict}`}>{verdictWord(item)}</span>
+                  <Avatar name={item.buyer} />
+                  <span className="who">{item.buyer}</span> <span className={`word ${item.verdict}`}><Icon name={item.verdict} />{verdictWord(item)}</span>
                   <span className="quote">{item.quote}</span>
                   {item.pending > 0 && <span className="state">Needs your reply</span>}
                 </Link>
@@ -185,8 +220,12 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
             <div><dt>Said to be paid, not proven</dt><dd>{formatRupees(unproven)}</dd></div>
           </dl>
         </nav>}
-        {claim ? <Detail store={store} id={Number(claim)} /> : <Start people={buyers(store)} />}
-      </div>
+        {claim ? (
+          <ViewTransition key={claim} name="claim" share="swap" enter="swap" default="none"><Detail store={store} id={Number(claim)} /></ViewTransition>
+        ) : (
+          <Start people={buyers(store)} />
+        )}
+      </div></Slide>
     </>
   );
 }

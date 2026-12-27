@@ -5,22 +5,39 @@ import { db } from "../../lib/server.ts";
 import { listInvoices } from "../../lib/view.ts";
 import { InvoiceForm, Panel } from "../forms.tsx";
 import { Header } from "../header.tsx";
+import { Amount } from "../amount.tsx";
+import { Avatar } from "../icons.tsx";
+import { Slide } from "../slide.tsx";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+
+/** How much of an amount is covered, as a bar. Percentages, never negative. */
+function Bar({ total, paid, credit }: { total: number; paid: number; credit: number }) {
+  return (
+    <span className="bar" aria-hidden="true">
+      <i className="paid" style={{ width: `${(paid / total) * 100}%` }} />
+      <i className="credit" style={{ width: `${(credit / total) * 100}%` }} />
+    </span>
+  );
+}
 
 export default function Invoices() {
   const store = db();
   const invoices = listInvoices(store);
   const known = buyers(store);
-  const due = invoices.reduce((sum, invoice) => sum + invoice.balance, 0);
+  const sum = (field: "balance" | "total" | "paid" | "credit") => invoices.reduce((all, invoice) => all + invoice[field], 0);
   return (
     <>
       <Header store={store} here="/invoices" />
-      <main className="page">
+      <Slide><main className="page">
         <div className="heading spread">
-          <h1>{formatRupees(due)} still due</h1>
-          <Panel label="Add invoice" title="Add an invoice"><InvoiceForm buyers={known} /></Panel>
+          <h1><Amount paise={sum("balance")} /> still due</h1>
+          <Panel label="Add invoice" title="Add an invoice" icon="add"><InvoiceForm buyers={known} /></Panel>
+        </div>
+        <div className="total">
+          <Bar total={sum("total")} paid={sum("paid")} credit={sum("credit")} />
+          <p><span className="paid">{formatRupees(sum("paid"))} paid</span><span className="credit">{formatRupees(sum("credit"))} in credit notes</span><span className="due">{formatRupees(sum("balance"))} still due</span><span>of {formatRupees(sum("total"))} billed</span></p>
         </div>
         <div className="scroll">
           <table className="invoices">
@@ -29,20 +46,20 @@ export default function Invoices() {
               {invoices.map((invoice) => (
                 <tr key={invoice.ref}>
                   <th scope="row">{invoice.ref}</th>
-                  <td>{invoice.buyer}</td>
+                  <td><span className="buyer"><Avatar name={invoice.buyer} />{invoice.buyer}</span></td>
                   <td>{formatDay(invoice.due)}</td>
                   <td>{formatRupees(invoice.total)}</td>
                   <td>{formatRupees(invoice.credit)}</td>
-                  <td>{formatRupees(invoice.paid)}</td>
+                  <td>{formatRupees(invoice.paid)}<Bar total={invoice.total} paid={invoice.paid} credit={invoice.credit} /></td>
                   <td><strong>{formatRupees(invoice.balance)}</strong></td>
-                  <td><Panel label="Edit" title={`Edit ${invoice.ref}`} look="small"><InvoiceForm buyers={known} invoice={invoice} /></Panel></td>
+                  <td><Panel label="Edit" icon="edit" title={`Edit ${invoice.ref}`} look="small"><InvoiceForm buyers={known} invoice={invoice} /></Panel></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
         <p className="help">All businesses, invoices and payments here are fictional.</p>
-      </main>
+      </main></Slide>
     </>
   );
 }

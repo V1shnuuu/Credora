@@ -125,9 +125,11 @@ flowchart LR
 
 ## The three pages
 
-- **Desk:** the buyer's words and the bank record, joined by a line that is whole when proven, dashed while open and broken when contradicted. The reply is below it. After you approve a reply, **Open in WhatsApp** fills it in and you choose the contact and send it. Credora stores no phone numbers and never sends anything itself.
+- **Desk:** the buyer's message in a phone and the bank record on a printed slip, chained by a lock. The lock closes when the claim is proven, stays open while it is not, and snaps when it is contradicted. The reply is below. After you approve a reply, **Open in WhatsApp** fills it in and you choose the contact and send it. Credora stores no phone numbers and never sends anything itself.
 - **Invoices:** add an invoice or correct one. Once a payment is matched, only its credit notes can change.
 - **Try to fool it:** send a trick reply, or write your own. It runs on a throwaway copy of the demo ledger.
+
+The motion is CSS and React's own view transitions, with no animation library. People who ask their device for less motion see each result at once.
 
 ## How it avoids hallucinating
 
