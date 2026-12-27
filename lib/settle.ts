@@ -1,7 +1,10 @@
+import { formatDay, today } from "./dates.ts";
 import { all, balance, buyers, one, transaction, type Allocation, type Claim, type Db, type Payment, type Verdict } from "./db.ts";
+import { addStep } from "./history.ts";
 import { draftMessages } from "./messages.ts";
 import { formatRupees } from "./money.ts";
 import { mentions, namedBuyer } from "./payer.ts";
+import { VERDICT_STEP } from "./words.ts";
 
 /** `payment_id` is the bank payment a verdict rests on: one that was matched, or one the owner may accept. */
 type Outcome = { verdict: Verdict; reason: string; payment_id: number | null };
@@ -44,7 +47,7 @@ function judgePaid(db: Db, claim: OpenClaim): Outcome {
   if (second) return outcome("escalated", `More than one bank payment mentions reference ${claim.utr}.`);
   const payer = namedBuyer(payment.description, buyers(db));
   if (payer !== null && payer !== claim.buyer) return outcome("contradicted", `Reference ${claim.utr} is a payment from ${payer}.`);
-  const found = `Statement shows ${formatRupees(payment.amount)} on ${payment.date} with reference ${claim.utr}.`;
+  const found = `Statement shows ${formatRupees(payment.amount)} on ${formatDay(payment.date)} with reference ${claim.utr}.`;
 
   const used = allocations(db, payment.id);
   const mine = used.find((allocation) => allocation.invoice_ref === ref);
@@ -111,7 +114,7 @@ function judgePromise(db: Db, claim: OpenClaim): Outcome {
   const [payment, second] = inTime.filter(({ description }) => namedBuyer(description, known) === claim.buyer);
   if (second) return outcome("escalated", `More than one payment of ${amount} could keep this promise.`);
   if (payment) {
-    const found = `${amount} arrived on ${payment.date}: "${payment.description}".`;
+    const found = `${amount} arrived on ${formatDay(payment.date)}: "${payment.description}".`;
     if (allocations(db, payment.id).length) return outcome("proven", found, payment.id);
     if (fitsAnotherPromise(db, claim, payment)) return outcome("escalated", `${found} It also fits a promise on another invoice.`);
     if (payment.amount > balance(db, ref)) return outcome("escalated", `${found} That is more than the balance.`);
@@ -119,13 +122,13 @@ function judgePromise(db: Db, claim: OpenClaim): Outcome {
     return outcome("proven", found, payment.id);
   }
   const [coverage] = all<{ through: string }>(db, "SELECT through FROM coverage");
-  if (!coverage || coverage.through < claim.date) return outcome("open", `Waiting for a statement that covers ${claim.date}.`);
+  if (!coverage || coverage.through < claim.date) return outcome("open", `Waiting for a statement that covers ${formatDay(claim.date)}.`);
   const nameless = inTime.find(({ id, description }) => namedBuyer(description, known) === null && !allocations(db, id).length);
   if (nameless)
-    return outcome("escalated", `${amount} arrived on ${nameless.date}, but the bank's description does not name ${claim.buyer}: "${nameless.description}".`, nameless.id);
+    return outcome("escalated", `${amount} arrived on ${formatDay(nameless.date)}, but the bank's description does not name ${claim.buyer}: "${nameless.description}".`, nameless.id);
   const late = latePayment(db, claim);
-  const missed = `Uploaded statements show no payment of ${amount} by ${claim.date}.`;
-  return outcome("contradicted", late ? `${missed} One arrived later, on ${late.date}.` : missed);
+  const missed = `Uploaded statements show no payment of ${amount} by ${formatDay(claim.date)}.`;
+  return outcome("contradicted", late ? `${missed} One arrived later, on ${formatDay(late.date)}.` : missed);
 }
 
 function judgeWrongAmount(db: Db, claim: OpenClaim): Outcome {
@@ -140,19 +143,25 @@ const JUDGES = {
   other: () => outcome("escalated", "Only the owner can answer this."),
 };
 
-function setVerdict(db: Db, claimId: number, { verdict, reason, payment_id }: Outcome): void {
+/** Saves a verdict and adds it to the claim's history, after the payment it rests on. */
+function setVerdict(db: Db, claimId: number, { verdict, reason, payment_id }: Outcome, day: string, step = VERDICT_STEP[verdict]): void {
+  if (payment_id !== null && !all(db, "SELECT 1 FROM claims WHERE id = ? AND payment_id = ?", claimId, payment_id).length) {
+    const { date, amount } = one<Payment>(db, "SELECT * FROM payments WHERE id = ?", payment_id);
+    addStep(db, claimId, date, `${formatRupees(amount)} reaches the bank`);
+  }
+  addStep(db, claimId, day, step, verdict);
   db.prepare("UPDATE claims SET verdict = ?, reason = ?, payment_id = ? WHERE id = ?").run(verdict, reason, payment_id, claimId);
 }
 
-/** Re-judges every open claim. Reference numbers are judged before promises because they are stronger evidence. */
-export function settle(db: Db): void {
+/** Re-judges every open claim. `day` is the day the new evidence speaks for. Reference numbers are judged before promises because they are stronger evidence. */
+export function settle(db: Db, day: string): void {
   const open = all<OpenClaim>(
     db,
     "SELECT claims.*, replies.buyer, replies.received FROM claims JOIN replies ON replies.id = claims.reply_id WHERE verdict = 'open' ORDER BY type != 'paid', claims.id",
   );
   for (const claim of open) {
     const result = JUDGES[claim.type](db, claim);
-    if (result.verdict !== claim.verdict || result.reason !== claim.reason) setVerdict(db, claim.id, result);
+    if (result.verdict !== claim.verdict || result.reason !== claim.reason) setVerdict(db, claim.id, result, day);
   }
 }
 
@@ -165,7 +174,7 @@ export function acceptPayment(db: Db, claimId: number): void {
     if (allocations(db, payment.id).length) throw new Error("That payment has since been matched to an invoice.");
     if (payment.amount > balance(db, claim.invoice_ref!)) throw new Error("That payment is now more than the invoice's balance.");
     allocate(db, payment.id, claim.invoice_ref!, payment.amount);
-    setVerdict(db, claim.id, outcome("proven", `${claim.reason} You accepted it.`, payment.id));
+    setVerdict(db, claim.id, outcome("proven", `${claim.reason} You accepted it.`, payment.id), today(), "You accepted the payment");
     draftMessages(db);
   });
 }
@@ -177,8 +186,8 @@ export function undoMatch(db: Db, claimId: number): void {
     if (claim.verdict !== "proven" || claim.payment_id === null) throw new Error("This claim has no match to undo.");
     db.prepare("DELETE FROM allocations WHERE payment_id = ?").run(claim.payment_id);
     for (const { id } of all<Claim>(db, "SELECT * FROM claims WHERE verdict = 'proven' AND payment_id = ?", claim.payment_id))
-      setVerdict(db, id, outcome("escalated", "You undid the match with this payment."));
-    settle(db);
+      setVerdict(db, id, outcome("escalated", "You undid the match with this payment."), today(), "You undid the match");
+    settle(db, today());
     draftMessages(db);
   });
 }

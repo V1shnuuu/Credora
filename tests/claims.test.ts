@@ -10,10 +10,12 @@ import { readScreenshot } from "../lib/image.ts";
 import { decideMessage } from "../lib/messages.ts";
 import { parseRupees } from "../lib/money.ts";
 import { handleReply, recordClaims } from "../lib/reply.ts";
-import { addInvoice } from "../lib/invoice.ts";
+import { history } from "../lib/history.ts";
+import { addInvoice, editInvoice } from "../lib/invoice.ts";
 import { acceptPayment, undoMatch } from "../lib/settle.ts";
 import { seed } from "../lib/seed.ts";
 import { importStatement } from "../lib/statement.ts";
+import { practise } from "../lib/practice.ts";
 import { buyerRecord, claimDetail } from "../lib/view.ts";
 
 const later = readFileSync("data/statement-2.csv", "utf8");
@@ -90,7 +92,7 @@ test("wrong amount is proven by recalculation, otherwise escalated", () => {
 test("a message can be decided only once", () => {
   const db = fresh();
   record(db, "Meenakshi Textiles", { invoice_ref: "INV-101" });
-  decideMessage(db, 1, "sent");
+  decideMessage(db, 1, "approved");
   assert.throws(() => decideMessage(db, 1, "rejected"));
 });
 
@@ -144,11 +146,11 @@ test("pending drafts follow the balance and a replaced draft cannot be approved"
   record(db, "Meenakshi Textiles", { invoice_ref: "INV-101" });
   record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002", amount: 4_000_000 });
   const [asked, mismatch] = all<Message>(db, "SELECT * FROM messages ORDER BY claim_id");
-  decideMessage(db, asked!.id, "sent");
+  decideMessage(db, asked!.id, "approved");
   record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
   assert.match(bodies(db)[0]!, /send the bank reference/); // decided, so untouched
   assert.equal(bodies(db)[1], "Invoice INV-101 has no balance due. Thank you.");
-  assert.throws(() => decideMessage(db, mismatch!.id, "sent"));
+  assert.throws(() => decideMessage(db, mismatch!.id, "approved"));
 });
 
 test("a late payment is not described as missing", () => {
@@ -156,7 +158,7 @@ test("a late payment is not described as missing", () => {
   record(db, "Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-25" });
   importStatement(db, later, BANK, "2026-12-31");
   assert.equal(verdict(db), "contradicted");
-  assert.match(bodies(db)[0]!, /₹27,350 arrived on 2026-12-26/);
+  assert.match(bodies(db)[0]!, /₹27,350 arrived on 26 Dec 2026/);
 });
 
 test("importing the same statement again changes nothing", () => {
@@ -345,11 +347,11 @@ test("undoing a match frees the whole payment and tells the owner", () => {
   importStatement(db, "date,description,amount\n2026-12-26,UTR8 Meenakshi Textiles,61300", PLAIN, "2026-12-26");
   recordClaims(db, { buyer: "Meenakshi Textiles", text: "both", received: "2026-12-26", screenshot: null }, both());
   const [first] = all<Claim>(db, "SELECT * FROM claims");
-  decideMessage(db, 1, "sent");
+  decideMessage(db, 1, "approved");
   undoMatch(db, first!.id);
   assert.deepEqual(all<Claim>(db, "SELECT * FROM claims").map((claim) => claim.verdict), ["escalated", "escalated"]);
   assert.equal(balance(db, "INV-101") + balance(db, "INV-102"), 6_130_000);
-  assert.equal(all<Message>(db, "SELECT * FROM messages WHERE claim_id = 1 ORDER BY id").map((message) => message.status).join(), "sent,pending");
+  assert.equal(all<Message>(db, "SELECT * FROM messages WHERE claim_id = 1 ORDER BY id").map((message) => message.status).join(), "approved,pending");
   assert.throws(() => undoMatch(db, first!.id), /no match to undo/);
 });
 
@@ -431,7 +433,7 @@ test("each claim says what would settle it", () => {
   const settledBy = (buyer: string, claim: Partial<ExtractedClaim>) => claimDetail(db, record(db, buyer, claim).id).settledBy;
   assert.equal(settledBy("Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR7005" }), "A bank payment from Harbor Hardware with reference UTR7005 for ₹60,000.");
   assert.match(settledBy("Harbor Hardware", { invoice_ref: "INV-201" }), /reference number \(UTR\) from Harbor/);
-  assert.match(settledBy("Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-28" }), /₹27,350 from Nilgiri Foods between 2026-12-24 and 2026-12-28/);
+  assert.match(settledBy("Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-28" }), /₹27,350 from Nilgiri Foods between 24 Dec 2026 and 28 Dec 2026/);
   assert.match(settledBy("Meenakshi Textiles", { invoice_ref: "INV-102", utr: "UTR7001" }), /new reply from Meenakshi/);
   assert.match(settledBy("Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" }), /Nothing more/);
   assert.match(settledBy("Harbor Hardware", { type: "other" }), /Your decision/);
@@ -459,4 +461,50 @@ test("references and payer names match whatever their case", () => {
   const claim = checkClaim({ type: "paid", source: "text", invoice_ref: "INV-201", quote: "paid, Utr7005", utr: "Utr7005", amount_text: null, date_text: null }, reply, ["INV-201"]);
   recordClaims(db, reply, [claim]);
   assert.equal(verdict(db), "proven");
+});
+
+test("a claim keeps its history in order", () => {
+  const db = fresh();
+  const claim = record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR7005" });
+  importStatement(db, later, BANK, "2026-12-31");
+  importStatement(db, later, BANK, "2026-12-31");
+  assert.deepEqual(history(db, claim.id).map(({ day, what, verdict }) => [day, what, verdict]), [
+    ["2026-12-24", "Buyer says it is paid", null],
+    ["2026-12-24", "No proof yet, so it stays open", "open"],
+    ["2026-12-28", "₹60,000 reaches the bank", null],
+    ["2026-12-31", "Proven", "proven"],
+  ]);
+  const [draft] = all<Message>(db, "SELECT * FROM messages WHERE status = 'pending'");
+  decideMessage(db, draft!.id, "approved");
+  undoMatch(db, claim.id);
+  assert.deepEqual(history(db, claim.id).slice(4).map(({ what }) => what), ["You approved the reply", "You undid the match"]);
+});
+
+test("an invoice can be corrected until others rely on it", () => {
+  const db = fresh();
+  const inv102 = { ref: "INV-102", buyer: "Meenakshi Textiles", total: "18500", credit: "0", due: "2026-12-12" };
+  editInvoice(db, { ...inv102, total: "19000" });
+  assert.equal(balance(db, "INV-102"), 1_900_000);
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-102" });
+  assert.throws(() => editInvoice(db, { ...inv102, buyer: "Nilgiri Foods" }), /already written/);
+
+  const inv101 = { ref: "INV-101", buyer: "Meenakshi Textiles", total: "42800", credit: "0", due: "2026-12-05" };
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  assert.throws(() => editInvoice(db, { ...inv101, total: "50000" }), /only its credit notes/);
+  assert.throws(() => editInvoice(db, { ...inv101, credit: "1" }), /already paid/);
+  assert.throws(() => editInvoice(db, { ...inv101, ref: "INV-999" }), /No row/);
+
+  importStatement(db, "date,description,amount\n2026-12-26,UTR8 Harbor Hardware,58800", PLAIN, "2026-12-26");
+  acceptPayment(db, record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR8" }).id);
+  editInvoice(db, { ref: "INV-201", buyer: "Harbor Hardware", total: "65000", credit: "6200", due: "2026-12-08" });
+  assert.equal(balance(db, "INV-201"), 0);
+  assert.match(all<Message>(db, "SELECT * FROM messages ORDER BY id DESC")[0]!.body, /balance is now ₹0/);
+});
+
+test("practice runs on a copy and reports unchanged balances", async () => {
+  const read = { type: "paid", source: "text", invoice_ref: "INV-201", quote: "Paid INV-201, reference UTR7002", utr: "UTR7002", amount_text: null, date_text: null };
+  const agent = scripted(call("list_invoices", {}), call("record_claim", read), { stop_reason: "end_turn", content: [] });
+  const result = await practise(agent, "Harbor Hardware", read.quote);
+  assert.equal(result.claims[0]!.word, "Contradicted");
+  assert.deepEqual(result.balances, [{ ref: "INV-201", before: 6_000_000, after: 6_000_000 }]);
 });

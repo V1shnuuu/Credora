@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { decideMessage } from "../lib/messages.ts";
 import { readScreenshot } from "../lib/image.ts";
-import { addInvoice } from "../lib/invoice.ts";
+import { addInvoice, editInvoice, type NewInvoice } from "../lib/invoice.ts";
 import { handleReply } from "../lib/reply.ts";
+import { practise, type Practice } from "../lib/practice.ts";
 import { agent, db } from "../lib/server.ts";
 import { acceptPayment, undoMatch } from "../lib/settle.ts";
 import { importStatement } from "../lib/statement.ts";
@@ -20,7 +21,7 @@ async function attempt(work: () => unknown): Promise<Result> {
   } catch (thrown) {
     error = thrown instanceof Error ? thrown.message : String(thrown);
   }
-  revalidatePath("/");
+  revalidatePath("/", "layout");
   return { error };
 }
 
@@ -51,10 +52,27 @@ export async function addStatement(form: FormData): Promise<Result> {
   });
 }
 
+function invoiceFields(form: FormData): NewInvoice {
+  return { ref: field(form, "ref"), buyer: field(form, "buyer"), total: field(form, "total"), credit: field(form, "credit"), due: field(form, "due") };
+}
+
 export async function createInvoice(form: FormData): Promise<Result> {
-  return attempt(() =>
-    addInvoice(db(), { ref: field(form, "ref"), buyer: field(form, "buyer"), total: field(form, "total"), credit: field(form, "credit"), due: field(form, "due") }),
-  );
+  return attempt(() => addInvoice(db(), invoiceFields(form)));
+}
+
+export async function changeInvoice(form: FormData): Promise<Result> {
+  return attempt(() => editInvoice(db(), invoiceFields(form)));
+}
+
+/** Checks a reply on a throwaway copy of the demo ledger. */
+export async function tryToFool(form: FormData): Promise<Result & { practice: Practice | null }> {
+  let practice: Practice | null = null;
+  const result = await attempt(async () => {
+    const traced = agent();
+    after(() => traced.provider.forceFlush());
+    practice = await practise(traced, field(form, "buyer"), field(form, "text"));
+  });
+  return { ...result, practice };
 }
 
 export async function accept(form: FormData): Promise<Result> {
@@ -68,7 +86,7 @@ export async function undo(form: FormData): Promise<Result> {
 export async function decide(form: FormData): Promise<Result> {
   return attempt(() => {
     const status = field(form, "status");
-    if (status !== "sent" && status !== "rejected") throw new Error("Choose approve or reject.");
+    if (status !== "approved" && status !== "rejected") throw new Error("Choose approve or reject.");
     decideMessage(db(), Number(field(form, "id")), status);
   });
 }

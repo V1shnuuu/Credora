@@ -27,9 +27,12 @@ export type Claim = {
   reason: string;
   payment_id: number | null;
 };
-export type Message = { id: number; claim_id: number; verdict: Verdict; body: string; status: "pending" | "sent" | "rejected" };
+export type Message = { id: number; claim_id: number; verdict: Verdict; body: string; status: "pending" | "approved" | "rejected" };
+/** One step in a claim's life. `verdict` is set when the step gave one. */
+export type Step = { id: number; claim_id: number; day: string; what: string; verdict: Verdict | null };
 
 const SCHEMA = `
+DROP TABLE IF EXISTS steps;
 DROP TABLE IF EXISTS messages;
 DROP TABLE IF EXISTS claims;
 DROP TABLE IF EXISTS replies;
@@ -43,6 +46,7 @@ CREATE TABLE allocations (payment_id INTEGER NOT NULL REFERENCES payments(id), i
 CREATE TABLE coverage (id INTEGER PRIMARY KEY CHECK (id = 1), through TEXT NOT NULL);
 CREATE TABLE replies (id INTEGER PRIMARY KEY, buyer TEXT NOT NULL, text TEXT NOT NULL, received TEXT NOT NULL, screenshot_type TEXT, screenshot_data TEXT);
 CREATE TABLE claims (id INTEGER PRIMARY KEY, reply_id INTEGER NOT NULL REFERENCES replies(id), invoice_ref TEXT REFERENCES invoices(ref), type TEXT NOT NULL, source TEXT NOT NULL, quote TEXT NOT NULL, utr TEXT, amount INTEGER, date TEXT, verdict TEXT NOT NULL, reason TEXT NOT NULL, payment_id INTEGER REFERENCES payments(id));
+CREATE TABLE steps (id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL REFERENCES claims(id), day TEXT NOT NULL, what TEXT NOT NULL, verdict TEXT);
 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, claim_id INTEGER NOT NULL REFERENCES claims(id), verdict TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL);
 `;
 

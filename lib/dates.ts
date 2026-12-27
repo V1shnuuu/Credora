@@ -7,6 +7,18 @@ const MONTH_FIRST = new RegExp(`^${MONTH} (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4
 
 const toIso = (time: number) => new Date(time).toISOString().slice(0, 10);
 
+const SHOWN = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+/** Shows a stored date to people, such as "28 Dec 2026". */
+export function formatDay(date: string): string {
+  return SHOWN.format(Date.parse(date)).replace("Sept", "Sep");
+}
+
+/** Today's date in India. */
+export function today(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+}
+
 /** True for a date that exists, written as YYYY-MM-DD. */
 export function isDate(text: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;

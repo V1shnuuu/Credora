@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { parseCsv } from "../lib/csv.ts";
-import { accept, addReply, addStatement, createInvoice, decide, undo, type Result } from "./actions.ts";
+import { formatRupees } from "../lib/money.ts";
+import type { Practice } from "../lib/practice.ts";
+import { accept, addReply, addStatement, changeInvoice, createInvoice, decide, tryToFool, undo, type Result } from "./actions.ts";
 
 /** Submits without resetting the form, so nothing typed is lost when an action fails. */
 function useAction(action: (form: FormData) => Promise<Result>, onSuccess: (form: HTMLFormElement) => void) {
@@ -35,11 +37,32 @@ function Problem({ id, children }: { id: string; children: ReactNode }) {
   return <p className="problem" id={id} role="alert">{children}</p>;
 }
 
+/** A button that opens a form in a dialog. */
+export function Panel({ label, title, look = "plain", children }: { label: string; title: string; look?: "plain" | "gold" | "small"; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button type="button" className={look} onClick={() => dialog.current!.showModal()}>{label}</button>
+      <dialog ref={dialog} aria-label={title}>
+        <header>
+          <h2>{title}</h2>
+          <button type="button" className="small" onClick={() => dialog.current!.close()}>Close</button>
+        </header>
+        {children}
+      </dialog>
+    </>
+  );
+}
+
+const closeForm = (form: HTMLFormElement) => {
+  form.reset();
+  form.closest("dialog")!.close();
+};
+
 export function ReplyForm({ buyers, today }: { buyers: string[]; today: string }) {
   const router = useRouter();
   const { pending, error, onSubmit } = useAction(addReply, (form) => {
-    form.reset();
-    form.closest("details")!.open = false;
+    closeForm(form);
     router.push("/");
   });
   return (
@@ -63,15 +86,10 @@ export function ReplyForm({ buyers, today }: { buyers: string[]; today: string }
         <input type="file" name="screenshot" accept="image/png,image/jpeg" />
       </label>
       {error && <Problem id="reply-problem">{error}</Problem>}
-      <button disabled={pending}>{pending ? "Reading the reply…" : "Check reply"}</button>
+      <button className="solid" disabled={pending}>{pending ? "Reading the reply…" : "Check reply"}</button>
     </form>
   );
 }
-
-const closeForm = (form: HTMLFormElement) => {
-  form.reset();
-  form.closest("details")!.open = false;
-};
 
 const COLUMNS = [
   { name: "date", label: "Date column" },
@@ -113,29 +131,96 @@ export function StatementForm() {
         missing up to this date, because promises with no payment by then are marked contradicted.
       </p>
       {error && <Problem id="statement-problem">{error}</Problem>}
-      <button disabled={pending || header.length === 0}>{pending ? "Rechecking open claims…" : "Upload statement"}</button>
+      <button className="solid" disabled={pending || header.length === 0}>{pending ? "Rechecking open claims…" : "Upload statement"}</button>
     </form>
   );
 }
 
-export function InvoiceForm({ buyers }: { buyers: string[] }) {
-  const { pending, error, onSubmit } = useAction(createInvoice, closeForm);
+type Editable = { ref: string; buyer: string; total: number; credit: number; due: string; paid: number };
+
+/** Adds an invoice, or corrects the one given. Fields that others rely on are read-only, and the server checks them again. */
+export function InvoiceForm({ buyers, invoice }: { buyers: string[]; invoice?: Editable }) {
+  const { pending, error, onSubmit } = useAction(invoice ? changeInvoice : createInvoice, closeForm);
+  const locked = invoice !== undefined && invoice.paid > 0;
+  const list = `buyers-${invoice?.ref ?? "new"}`;
   return (
     <form onSubmit={onSubmit}>
       <div className="row">
-        <label>Invoice number<input name="ref" required placeholder="INV-302" /></label>
+        <label>Invoice number<input name="ref" required placeholder="INV-302" defaultValue={invoice?.ref} readOnly={invoice !== undefined} /></label>
         <label>
           Buyer, as the bank writes the name
-          <input name="buyer" required list="buyers" />
-          <datalist id="buyers">{buyers.map((buyer) => <option key={buyer} value={buyer} />)}</datalist>
+          <input name="buyer" required list={list} defaultValue={invoice?.buyer} readOnly={locked} />
+          <datalist id={list}>{buyers.map((buyer) => <option key={buyer} value={buyer} />)}</datalist>
         </label>
-        <label>Total in rupees<input name="total" required inputMode="decimal" placeholder="1,18,000" /></label>
-        <label>Credit notes in rupees<input name="credit" required inputMode="decimal" defaultValue="0" /></label>
-        <label>Due date<input type="date" name="due" required /></label>
+        <label>Total in rupees<input name="total" required inputMode="decimal" placeholder="1,18,000" defaultValue={invoice && invoice.total / 100} readOnly={locked} /></label>
+        <label>Credit notes in rupees<input name="credit" required inputMode="decimal" defaultValue={invoice ? invoice.credit / 100 : 0} /></label>
+        <label>Due date<input type="date" name="due" required defaultValue={invoice?.due} readOnly={locked} /></label>
       </div>
+      {locked && <p className="help">A payment is matched to this invoice, so only its credit notes can change.</p>}
       {error && <Problem id="invoice-problem">{error}</Problem>}
-      <button disabled={pending}>{pending ? "Adding…" : "Add invoice"}</button>
+      <button className="solid" disabled={pending}>{pending ? "Saving…" : invoice ? "Save changes" : "Add invoice"}</button>
     </form>
+  );
+}
+
+type Trick = { name: string; buyer: string; text: string };
+
+/** Lets anyone try to trick Credora on a copy of the demo ledger. */
+export function FoolForm({ tricks, buyers }: { tricks: Trick[]; buyers: string[] }) {
+  const [buyer, setBuyer] = useState(tricks[0]!.buyer);
+  const [text, setText] = useState(tricks[0]!.text);
+  const [practice, setPractice] = useState<Practice | null>(null);
+  const { pending, error, onSubmit } = useAction(
+    async (form) => {
+      setPractice(null);
+      const result = await tryToFool(form);
+      setPractice(result.practice);
+      return result;
+    },
+    () => {},
+  );
+  return (
+    <div className="fool">
+      <form onSubmit={onSubmit}>
+        <ul className="tricks">
+          {tricks.map((trick) => (
+            <li key={trick.name}>
+              <button type="button" className="trick" aria-pressed={trick.text === text && trick.buyer === buyer} onClick={() => { setBuyer(trick.buyer); setText(trick.text); }}>{trick.name}</button>
+            </li>
+          ))}
+        </ul>
+        <label>
+          Buyer
+          <select name="buyer" value={buyer} onChange={(event) => setBuyer(event.target.value)}>{buyers.map((name) => <option key={name}>{name}</option>)}</select>
+        </label>
+        <label>
+          Your message
+          <textarea name="text" rows={4} required value={text} onChange={(event) => setText(event.target.value)} />
+        </label>
+        <button className="solid" disabled={pending}>{pending ? "Credora is checking…" : "Send it"}</button>
+      </form>
+      <section aria-live="polite" className="outcome">
+        {error && <><h2>Refused</h2><p>{error}</p><p>Nothing was recorded.</p></>}
+        {!error && !practice && <p>{pending ? "Reading your message and checking the bank…" : "The result appears here."}</p>}
+        {!error && practice && (
+          <>
+            {practice.claims.map((claim, at) => (
+              <article key={at}>
+                <p className={`stamp ${claim.verdict}`}>{claim.word}</p>
+                <h2>{claim.title}</h2>
+                <p>{claim.reason}</p>
+                <p className="help">Reply it would draft: “{claim.reply}”</p>
+              </article>
+            ))}
+            <ul className="balances">
+              {practice.balances.map(({ ref, before, after }) => (
+                <li key={ref}><span>{ref} still due</span><strong>{before === after ? `${formatRupees(after)}, unchanged` : `${formatRupees(before)} → ${formatRupees(after)}`}</strong></li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+    </div>
   );
 }
 
@@ -146,7 +231,7 @@ export function MatchForm({ claim, kind }: { claim: number; kind: "accept" | "un
     <form onSubmit={onSubmit} className="match">
       <input type="hidden" name="claim" value={claim} />
       {error && <Problem id="match-problem">{error}</Problem>}
-      <button className="quiet" disabled={pending}>{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
+      <button className="line" disabled={pending}>{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
     </form>
   );
 }
@@ -158,10 +243,9 @@ export function DecideForm({ id }: { id: number }) {
       <input type="hidden" name="id" value={id} />
       {error && <Problem id="decide-problem">{error}</Problem>}
       <div className="buttons">
-        <button name="status" value="sent" disabled={pending}>Approve reply</button>
-        <button name="status" value="rejected" className="quiet" disabled={pending}>Reject</button>
+        <button name="status" value="approved" className="solid" disabled={pending}>Approve reply</button>
+        <button name="status" value="rejected" className="line" disabled={pending}>Reject</button>
       </div>
-      <p className="help">Simulated: approving records your decision here. No message is sent to the buyer.</p>
     </form>
   );
 }

@@ -1,8 +1,8 @@
-import { Schibsted_Grotesk } from "next/font/google";
+import { Anek_Latin } from "next/font/google";
 import type { ReactNode } from "react";
 import "./globals.css";
 
-const type = Schibsted_Grotesk({ subsets: ["latin", "latin-ext"] });
+const type = Anek_Latin({ subsets: ["latin", "latin-ext"], axes: ["wdth"], fallback: ["Trebuchet MS", "sans-serif"] });
 
 export const metadata = { title: "Credora", description: "Don't trust the reply. Prove it." };
 

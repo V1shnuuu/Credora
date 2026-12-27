@@ -1,7 +1,8 @@
 import { whatWouldSettle } from "./evidence.ts";
 import type { Screenshot } from "./image.ts";
-import { namedBuyer } from "./payer.ts";
-import { all, balance, buyers, one, type Claim, type Db, type Invoice, type Message, type Payment, type Verdict } from "./db.ts";
+import { all, balance, one, type Claim, type Db, type Invoice, type Message, type Verdict } from "./db.ts";
+import { history } from "./history.ts";
+import { passbook, unmatchedPayments } from "./passbook.ts";
 
 export type ClaimRow = Claim & { buyer: string; received: string; text: string; pending: number };
 
@@ -29,7 +30,9 @@ export function claimDetail(db: Db, id: number) {
     record: buyerRecord(db, claim.buyer),
     screenshot: one<{ type: Screenshot["type"] | null; data: string | null }>(db, "SELECT screenshot_type AS type, screenshot_data AS data FROM replies WHERE id = ?", claim.reply_id),
     messages: all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id", id),
-    payments: relatedPayments(db, claim),
+    entries: invoice === null ? [] : passbook(db, claim, invoice),
+    unmatched: unmatchedPayments(db, claim.buyer).filter(({ id }) => id !== claim.payment_id),
+    steps: history(db, id),
   };
 }
 
@@ -46,29 +49,14 @@ export function buyerRecord(db: Db, buyer: string) {
   );
 }
 
-/** The figures at the top of the screen. */
+/** The figures beside the list of claims. */
 export function overview(db: Db) {
-  const invoices = listInvoices(db);
-  const saidPaid = new Set(all<{ ref: string }>(db, "SELECT DISTINCT invoice_ref AS ref FROM claims WHERE type = 'paid' AND verdict = 'open'").map(({ ref }) => ref));
-  const sum = (rows: typeof invoices) => rows.reduce((total, invoice) => total + invoice.balance, 0);
+  const saidPaid = all<{ ref: string }>(db, "SELECT DISTINCT invoice_ref AS ref FROM claims WHERE type = 'paid' AND verdict = 'open'");
   return {
-    invoices,
-    due: sum(invoices),
-    unproven: sum(invoices.filter(({ ref }) => saidPaid.has(ref))),
+    unproven: saidPaid.reduce((sum, { ref }) => sum + balance(db, ref), 0),
     pending: one<{ count: number }>(db, "SELECT COUNT(*) AS count FROM messages WHERE status = 'pending'").count,
+    through: all<{ through: string }>(db, "SELECT through FROM coverage")[0]?.through ?? null,
   };
-}
-
-/** The payment this verdict rests on, those that settle the invoice, and this buyer's payments that match nothing yet. */
-function relatedPayments(db: Db, claim: ClaimRow) {
-  const known = buyers(db);
-  return all<Payment & { matched_to: string | null }>(
-    db,
-    `SELECT payments.*, (SELECT group_concat(invoice_ref, ', ') FROM allocations WHERE payment_id = payments.id) AS matched_to FROM payments
-      WHERE payments.id = ? OR payments.id IN (SELECT payment_id FROM allocations WHERE invoice_ref = ?) OR NOT EXISTS (SELECT 1 FROM allocations WHERE payment_id = payments.id)
-      ORDER BY date`,
-    claim.payment_id, claim.invoice_ref,
-  ).filter(({ id, matched_to, description }) => id === claim.payment_id || matched_to !== null || namedBuyer(description, known) === claim.buyer);
 }
 
 function invoiceSum(db: Db, ref: string) {

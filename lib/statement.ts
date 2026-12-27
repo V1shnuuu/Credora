@@ -61,7 +61,7 @@ export function importStatement(db: Db, csv: string, columns: Columns, through: 
     const insert = db.prepare("INSERT INTO payments (date, amount, description, copy) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
     for (const { date, amount, description, copy } of rows) insert.run(date, amount, description, copy);
     db.prepare("INSERT INTO coverage (id, through) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET through = excluded.through").run(through);
-    settle(db);
+    settle(db, through);
     draftMessages(db);
   });
 }

@@ -1,4 +1,6 @@
-import { all, type Claim, type Db, type Message, type Verdict } from "./db.ts";
+import { formatDay, today } from "./dates.ts";
+import { all, one, transaction, type Claim, type Db, type Message, type Verdict } from "./db.ts";
+import { addStep } from "./history.ts";
 import { formatRupees } from "./money.ts";
 import { latePayment } from "./settle.ts";
 
@@ -35,13 +37,13 @@ function body(db: Db, claim: DraftClaim): string {
     case "paid:contradicted":
       return `We could not match reference ${claim.utr} to invoice ${ref}. The balance is ${due}. Please check and send the correct reference.`;
     case "promise:open":
-      return `Noted: ${formatRupees(claim.amount!)} on invoice ${ref} by ${claim.date}. Thank you.`;
+      return `Noted: ${formatRupees(claim.amount!)} on invoice ${ref} by ${formatDay(claim.date!)}. Thank you.`;
     case "promise:contradicted": {
       const amount = formatRupees(claim.amount!);
       const late = latePayment(db, claim);
       return late
-        ? `A payment of ${amount} arrived on ${late.date}, after the promised date of ${claim.date}. Please confirm that it is for invoice ${ref}.`
-        : `We have no payment of ${amount} for invoice ${ref} by ${claim.date}. The balance is ${due}. Please let us know when it will be paid.`;
+        ? `A payment of ${amount} arrived on ${formatDay(late.date)}, after the promised date of ${formatDay(claim.date!)}. Please confirm that it is for invoice ${ref}.`
+        : `We have no payment of ${amount} for invoice ${ref} by ${formatDay(claim.date!)}. The balance is ${due}. Please let us know when it will be paid.`;
     }
     case "wrong_amount:proven":
       return `You are right. The balance on invoice ${ref} is ${due}.`;
@@ -65,7 +67,11 @@ export function draftMessages(db: Db): void {
   }
 }
 
-export function decideMessage(db: Db, id: number, status: "sent" | "rejected"): void {
-  const { changes } = db.prepare("UPDATE messages SET status = ? WHERE id = ? AND status = 'pending'").run(status, id);
-  if (!changes) throw new Error("That draft was already decided or has been replaced. Nothing was approved. Check the current one.");
+export function decideMessage(db: Db, id: number, status: "approved" | "rejected"): void {
+  transaction(db, () => {
+    const { changes } = db.prepare("UPDATE messages SET status = ? WHERE id = ? AND status = 'pending'").run(status, id);
+    if (!changes) throw new Error("That draft was already decided or has been replaced. Nothing was approved. Check the current one.");
+    const { claim_id } = one<Message>(db, "SELECT * FROM messages WHERE id = ?", id);
+    addStep(db, claim_id, today(), `You ${status} the reply`);
+  });
 }
