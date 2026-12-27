@@ -4,3 +4,6 @@ credora.db
 .env*
 *.tsbuildinfo
 next-env.d.ts
+browser-test.db
+test-results/
+playwright-report/

@@ -12,6 +12,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
+    "test:browser": "playwright test",
     "evals": "node scripts/evals.ts"
   },
   "dependencies": {
@@ -26,9 +27,23 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "@traceai/fi-core": "$@traceai/fi-core",
+    "@future-agi/ai-evaluation": {
+      "zod": "^4.6.6"
+    },
+    "@opentelemetry/exporter-trace-otlp-grpc": "^0.219.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.219.0",
+    "@opentelemetry/otlp-exporter-base": "^0.219.0",
+    "@opentelemetry/otlp-grpc-exporter-base": "^0.219.0",
+    "@opentelemetry/otlp-transformer": "^0.219.0",
+    "@opentelemetry/sdk-logs": "^0.219.0",
+    "@opentelemetry/sdk-metrics": "^2.8.0"
   }
 }
