@@ -41,7 +41,7 @@ A fourth type, **other**, covers everything else and always goes to the owner.
 
 **A payment screenshot is a claim too.** Claude reads the reference and amount from the image, and the same bank check decides. A fake "Payment successful" screen can never mark an invoice paid. Credora does not judge whether an image was edited.
 
-Every claim also shows what would settle it, and each buyer has a plain count of claims proven, claims contradicted, promises kept and promises missed.
+Every claim also shows its history and what would settle it, and each buyer has a plain count of claims proven, claims contradicted, promises kept and promises missed.
 
 Missing evidence is not proof of a lie. A claim is only contradicted when the evidence covers it.
 
@@ -123,6 +123,12 @@ flowchart LR
     AG -. trace of every run .-> FA
 ```
 
+## The three pages
+
+- **Desk:** the buyer's words beside the bank record, a stamp for the verdict, and the reply. After you approve a reply, **Open in WhatsApp** fills it in and you choose the contact and send it. Credora stores no phone numbers and never sends anything itself.
+- **Invoices:** add an invoice or correct one. Once a payment is matched, only its credit notes can change.
+- **Try to fool it:** send a trick reply, or write your own. It runs on a throwaway copy of the demo ledger.
+
 ## How it avoids hallucinating
 
 Credora asks Claude to extract claims and quote the buyer. The model has no tool that writes a payment or a verdict. Code checks every quote, reference and amount against the reply, accepts only this buyer's invoices, and settles claims against uploaded bank rows. A payment claim without evidence stays open, and a dispute the ledger cannot explain goes to the owner. Templates produce the reply, and the owner approves it.
@@ -194,7 +200,7 @@ Checks the settlement rules, input checks and agent loop with a scripted model, 
 npm run build && npm run test:browser
 ```
 
-Runs the whole screen in Chromium with a stand-in for Claude. No keys needed. The first time, run `npx playwright install chromium`. GitHub runs all of these checks on every push.
+Runs the three pages in Chromium with a stand-in for Claude. No keys needed. The first time, run `npx playwright install chromium`. GitHub runs all of these checks on every push.
 
 ```bash
 npm run evals
@@ -217,7 +223,9 @@ Sends the 30 replies in `data/replies.json` to Claude and reports, each out of 3
 | `lib/invoice.ts` | Adds an invoice |
 | `lib/tracing.ts` | Future AGI tracing |
 | `proxy.ts` | The shared password |
-| `app/` | The one screen |
+| `lib/passbook.ts`, `lib/history.ts`, `lib/words.ts` | What the desk shows |
+| `lib/practice.ts` | The throwaway ledger behind “Try to fool it” |
+| `app/` | The three pages |
 
 ## Stack
 
@@ -226,11 +234,12 @@ TypeScript, Next.js, SQLite (libSQL, hosted on Turso), Claude API (`claude-opus-
 ## Limits
 
 - One shared password and one shared ledger. Everyone who has the password sees and changes the same data, so use fictional data only.
-- Approval is simulated. No message is sent.
+- Credora does not know whether you sent an approved reply.
+- Claims recorded before an update to the database layout do not survive it, because `npm run seed` starts again.
 - A backdated reply is judged against today's balance, not the balance on that day.
 - Settled verdicts are history and are not reopened by later statements.
 - Promise dates are read in English only.
-- Invoices are added one at a time, and cannot be edited or deleted yet.
+- Invoices are added one at a time and cannot be deleted.
 - The statement reader has been tested on made-up layouts, not on a real bank's file.
 - A buyer whose name the bank shortens is not recognised, so those payments go to the owner.
 
