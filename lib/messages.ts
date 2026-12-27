@@ -1,17 +1,32 @@
-import { all, balance, type Claim, type Db, type Message } from "./db.ts";
+import { all, type Claim, type Db, type Message, type Verdict } from "./db.ts";
 import { formatRupees } from "./money.ts";
 import { latePayment } from "./settle.ts";
 
-type BuyerClaim = Claim & { buyer: string };
+/** A claim with its buyer, the invoice's current balance and the newest message, read in one query. */
+type DraftClaim = Claim & {
+  buyer: string;
+  balance: number | null;
+  message_verdict: Verdict | null;
+  message_status: Message["status"] | null;
+  message_body: string | null;
+};
+
+const DRAFT_CLAIMS = `SELECT claims.*, replies.buyer,
+  latest.verdict AS message_verdict, latest.status AS message_status, latest.body AS message_body,
+  total - credit - (SELECT COALESCE(SUM(amount), 0) FROM payments WHERE payments.invoice_ref = invoices.ref) AS balance
+  FROM claims JOIN replies ON replies.id = claims.reply_id
+  LEFT JOIN invoices ON invoices.ref = claims.invoice_ref
+  LEFT JOIN messages AS latest ON latest.id = (SELECT MAX(id) FROM messages WHERE claim_id = claims.id)
+  ORDER BY claims.id`;
 
 /** The one message that fits a claim's verdict and the invoice's current balance. Every figure comes from the database. */
-function body(db: Db, claim: BuyerClaim): string {
+function body(db: Db, claim: DraftClaim): string {
   if (claim.verdict === "escalated") return "Thank you for your message. We are reviewing it and will reply.";
   const ref = claim.invoice_ref!;
-  const due = formatRupees(balance(db, ref));
+  const due = formatRupees(claim.balance!);
   if (claim.type !== "wrong_amount" && claim.verdict === "proven")
     return `We have received your payment on invoice ${ref}. The balance is now ${due}. Thank you.`;
-  if (balance(db, ref) === 0) return `Invoice ${ref} has no balance due. Thank you.`;
+  if (claim.balance === 0) return `Invoice ${ref} has no balance due. Thank you.`;
   switch (`${claim.type}:${claim.verdict}`) {
     case "paid:open":
       return claim.utr
@@ -40,10 +55,11 @@ function body(db: Db, claim: BuyerClaim): string {
  * one fails. A decided message stays as it was, and gets a successor only if the verdict changes.
  */
 export function draftMessages(db: Db): void {
-  for (const claim of all<BuyerClaim>(db, "SELECT claims.*, replies.buyer FROM claims JOIN replies ON replies.id = claims.reply_id ORDER BY claims.id")) {
-    const [latest] = all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id DESC LIMIT 1", claim.id);
+  for (const claim of all<DraftClaim>(db, DRAFT_CLAIMS)) {
+    const sameVerdict = claim.message_verdict === claim.verdict;
+    if (sameVerdict && claim.message_status !== "pending") continue;
     const text = body(db, claim);
-    if (latest?.verdict === claim.verdict && (latest.status !== "pending" || latest.body === text)) continue;
+    if (sameVerdict && claim.message_body === text) continue;
     db.prepare("DELETE FROM messages WHERE claim_id = ? AND status = 'pending'").run(claim.id);
     db.prepare("INSERT INTO messages (claim_id, verdict, body, status) VALUES (?, ?, ?, 'pending')").run(claim.id, claim.verdict, text);
   }

@@ -93,6 +93,7 @@ export function settle(db: Db): void {
   );
   for (const claim of open) {
     const { verdict, reason } = JUDGES[claim.type](db, claim);
+    if (verdict === claim.verdict && reason === claim.reason) continue;
     db.prepare("UPDATE claims SET verdict = ?, reason = ? WHERE id = ?").run(verdict, reason, claim.id);
   }
 }

@@ -18,7 +18,13 @@ function parseRow(text: string, line: number, through: string): Row {
   if (!/^\d+(\.\d{1,2})?$/.test(amountText)) throw new Error(`Line ${line}: the amount must be plain rupees, such as 42800 or 42800.50.`);
   const amount = parseRupees(amountText);
   if (amount === 0) throw new Error(`Line ${line}: the amount is zero.`);
-  return { line, date, utr, amount, payer };
+  return { line, date, utr: utr.toUpperCase(), amount, payer };
+}
+
+/** Banks often print names in capitals, so a payer that differs from a buyer only in case or spacing is that buyer. */
+function sameNameAsBuyer(payer: string, buyers: string[]): string {
+  const plain = (name: string) => name.toLowerCase().replace(/\s+/g, " ");
+  return buyers.find((buyer) => plain(buyer) === plain(payer)) ?? payer;
 }
 
 /** Imports a bank statement that is complete up to `through`, then re-judges open claims. */
@@ -29,7 +35,8 @@ export function importStatement(db: Db, csv: string, through: string): void {
   if (!isDate(through)) throw new Error("Give the date the statement is complete up to.");
   const [covered] = all<{ through: string }>(db, "SELECT through FROM coverage");
   if (covered && through < covered.through) throw new Error(`Statements already cover up to ${covered.through}.`);
-  const rows = lines.map((text, index) => parseRow(text, index + 2, through));
+  const buyers = all<{ buyer: string }>(db, "SELECT DISTINCT buyer FROM invoices").map(({ buyer }) => buyer);
+  const rows = lines.map((text, index) => parseRow(text, index + 2, through)).map((row) => ({ ...row, payer: sameNameAsBuyer(row.payer, buyers) }));
 
   transaction(db, () => {
     for (const row of rows) {
