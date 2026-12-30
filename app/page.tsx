@@ -111,7 +111,7 @@ function Detail({ store, id }: { store: Db; id: number }) {
               <p>{formatDay(bank.date)}</p>
               <p>{bank.description}</p>
               <div className="bars" aria-hidden="true" />
-              {claim.verdict === "contradicted" && <p>What would settle this: {settledBy}</p>}
+              {(claim.verdict === "contradicted" || claim.verdict === "open") && <p>What would settle this: {settledBy}</p>}
               {acceptable && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
               {claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
             </>

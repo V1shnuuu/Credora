@@ -65,7 +65,7 @@ function referencesFor(db: Db, claim: OpenClaim): string[] {
   return all<{ utr: string }>(db, "SELECT DISTINCT utr FROM claims WHERE reply_id = ? AND type = 'paid' AND invoice_ref = ? AND utr IS NOT NULL ORDER BY utr", claim.reply_id, claim.invoice_ref).map(({ utr }) => utr);
 }
 
-/** Judges one of several transfers that a reply names for one invoice. They must add up to the balance, unless one has not arrived yet. */
+/** Judges one of several transfers that a reply names for one invoice. They must all be in the bank and add up to the balance. */
 function judgeParts(db: Db, claim: OpenClaim, payment: Payment, references: string[], found: string): Outcome {
   const ref = claim.invoice_ref!;
   const known = buyers(db);
@@ -77,11 +77,13 @@ function judgeParts(db: Db, claim: OpenClaim, payment: Payment, references: stri
 
   const parts = rows.flatMap((row) => row.parts).filter((part, at, every) => every.findIndex(({ id }) => id === part.id) === at);
   const sum = (some: Payment[]) => some.reduce((total, { amount }) => total + amount, 0);
-  const missing = rows.some((row) => !row.parts.length);
-  if (claim.amount !== null && (missing || claim.amount !== sum(parts))) return outcome("escalated", `${found} The buyer said ${formatRupees(claim.amount)}.`, payment.id);
+  // One real transfer proves nothing about the others, so nothing is matched until all of them are there.
+  const missing = rows.find((row) => !row.parts.length);
+  if (missing) return outcome("open", `${found} The buyer also names ${missing.utr}. Reference ${missing.utr} is not in any uploaded statement.`, payment.id);
+  if (claim.amount !== null && claim.amount !== sum(parts)) return outcome("escalated", `${found} The buyer said ${formatRupees(claim.amount)}.`, payment.id);
   const due = balance(db, ref);
   const unused = parts.filter(free);
-  if (missing ? sum(unused) >= due : sum(unused) !== due)
+  if (sum(unused) !== due)
     return outcome("escalated", `${found} The ${parts.length} transfers named for ${ref} come to ${formatRupees(sum(parts))}, which does not fit the balance of ${formatRupees(due)}.`, payment.id);
   for (const part of unused) allocate(db, part.id, ref, part.amount);
   return outcome("proven", `${found} It is one of ${references.length} transfers named for ${ref}.`, payment.id);

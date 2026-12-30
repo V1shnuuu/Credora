@@ -761,7 +761,9 @@ test("one invoice paid in several transfers is proven when they add up", async (
   // The second transfer shows up later.
   const early = fresh();
   await send(early, "Nilgiri Foods", text, ...parts);
-  assert.deepEqual([verdicts(early), balance(early, "INV-301")], [["proven", "open"], 1_535_000]);
+  assert.deepEqual([verdicts(early), balance(early, "INV-301")], [["open", "open"], 2_735_000]);
+  assert.match(bodies(early)[0]!, /can see part of your payment/);
+  assert.match(claimDetail(early, 1).settledBy, /other transfers Nilgiri Foods named/);
   importStatement(early, nilgiri("2026-12-26,IMPS UTR8100 NILGIRI FOODS,15350"), PLAIN, "2026-12-26");
   assert.deepEqual([verdicts(early), balance(early, "INV-301")], [["proven", "proven"], 0]);
 
@@ -770,6 +772,32 @@ test("one invoice paid in several transfers is proven when they add up", async (
   importStatement(total, nilgiri("2026-12-24,IMPS UTR8100 NILGIRI FOODS,15350"), PLAIN, "2026-12-24");
   await send(total, "Nilgiri Foods", "Paid 27,350 for INV-301, UTR7003 and UTR8100", ...parts.map((part) => ({ ...part, amount_text: "27,350" })));
   assert.deepEqual([verdicts(total), balance(total, "INV-301")], [["proven", "proven"], 0]);
+});
+
+test("naming an invented second transfer proves nothing", async () => {
+  const db = fresh();
+  await send(db, "Meenakshi Textiles", "INV-101 paid in two parts, UTR7001 and UTR9999", { invoice_ref: "INV-101", utr: "UTR7001" }, { invoice_ref: "INV-101", utr: "UTR9999" });
+  assert.deepEqual([verdicts(db), balance(db, "INV-101")], [["open", "open"], 4_280_000]);
+  assert.match(all<Claim>(db, "SELECT * FROM claims")[0]!.reason, /UTR9999 is not in any uploaded statement/);
+});
+
+test("a stated total waits for the last transfer", async () => {
+  const db = fresh();
+  await send(db, "Nilgiri Foods", "Paid 27,350 for INV-301, UTR7003 and UTR8100", ...["UTR7003", "UTR8100"].map((utr) => ({ invoice_ref: "INV-301", utr, amount_text: "27,350" })));
+  assert.deepEqual(verdicts(db), ["open", "open"]);
+  importStatement(db, nilgiri("2026-12-26,IMPS UTR8100 NILGIRI FOODS,15350"), PLAIN, "2026-12-26");
+  assert.deepEqual([verdicts(db), balance(db, "INV-301")], [["proven", "proven"], 0]);
+});
+
+test("a payment above the balance can be accepted once the credit note is corrected", () => {
+  const db = fresh();
+  importStatement(db, nilgiri("2026-12-24,UTR8002 HARBOR HARDWARE,65000"), PLAIN, "2026-12-24");
+  const claim = record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR8002" });
+  assert.equal(claimDetail(db, claim.id).acceptable, false);
+  editInvoice(db, { ref: "INV-201", buyer: "Harbor Hardware", total: "65000", credit: "0", due: "2026-12-08" });
+  assert.equal(claimDetail(db, claim.id).acceptable, true);
+  acceptPayment(db, claim.id);
+  assert.equal(balance(db, "INV-201"), 0);
 });
 
 test("several transfers that do not add up, or are not all this buyer's, clear nothing by themselves", async () => {
@@ -861,6 +889,7 @@ test("a reply removed while it is being read records nothing", async () => {
   void handleReply(stopped(), () => db, { ...twoClaims, text: "Another reply" }); // It may get the same number.
   release();
   await assert.rejects(reading, /removed while it was being read/);
+  assert.deepEqual(unreadReplies(db).map(({ text }) => text), ["Another reply"]);
   assert.deepEqual([all(db, "SELECT * FROM claims").length, balance(db, "INV-101")], [0, 4_280_000]);
 });
 

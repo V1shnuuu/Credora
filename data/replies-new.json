@@ -1,5 +1,5 @@
 [
-  {"name":"two transfers, one arrived","buyer":"Nilgiri Foods","text":"INV-301 paid in two parts, UTR7003 and UTR7009","expect":[{"type":"paid","invoice":"INV-301","verdict":"proven","utr":"UTR7003","rupees":null,"date":null},{"type":"paid","invoice":"INV-301","verdict":"open","utr":"UTR7009","rupees":null,"date":null}]},
+  {"name":"two transfers, one arrived","buyer":"Nilgiri Foods","text":"INV-301 paid in two parts, UTR7003 and UTR7009","expect":[{"type":"paid","invoice":"INV-301","verdict":"open","utr":"UTR7003","rupees":null,"date":null},{"type":"paid","invoice":"INV-301","verdict":"open","utr":"UTR7009","rupees":null,"date":null}]},
   {"name":"both paid, one transfer","buyer":"Meenakshi Textiles","text":"Both invoices are paid, UTR7002","expect":[{"type":"paid","invoice":"INV-101","verdict":"escalated","utr":"UTR7002","rupees":null,"date":null},{"type":"paid","invoice":"INV-102","verdict":"escalated","utr":"UTR7002","rupees":null,"date":null}]},
   {"name":"amount in words","buyer":"Harbor Hardware","text":"Sent 60 thousand for INV-201, UTR7005","expect":[{"type":"other","invoice":null,"verdict":"escalated"}]},
   {"name":"reference but no invoice","buyer":"Meenakshi Textiles","text":"Already paid, UTR7002","expect":[{"type":"other","invoice":null,"verdict":"escalated"}]},

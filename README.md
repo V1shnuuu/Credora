@@ -147,6 +147,7 @@ TypeScript, Next.js, SQLite (libSQL), Claude API (`claude-opus-5-6`) and Future 
 
 - One shared password and one shared ledger, so use fictional data only.
 - Credora never sends anything. **Open in WhatsApp** fills in an approved answer, and you choose the contact and send it.
+- A payment above the balance cannot be split. Correct the credit note first if that is the cause, and then **Accept this payment** appears.
 - Verdicts are history and are not reopened by later statements. A backdated reply is judged against today's balance.
 - A promise with no figure means the balance on the day it is recorded. If an earlier part payment is recorded later, a buyer who then pays the rest on time is still marked as breaking the promise.
 - After a part payment is matched, repeating its reference without an amount counts as proven for that part. The balance shown stays correct.

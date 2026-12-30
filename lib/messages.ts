@@ -31,6 +31,7 @@ function body(db: Db, claim: DraftClaim): string {
   if (claim.balance === 0) return `Invoice ${ref} has no balance due. Thank you.`;
   switch (`${claim.type}:${claim.verdict}`) {
     case "paid:open":
+      if (claim.payment_id !== null) return `We can see part of your payment on invoice ${ref}. We will check the next bank statement for the rest.`;
       return claim.utr
         ? `We cannot see reference ${claim.utr} for invoice ${ref} yet. We will check the next bank statement.`
         : `Please send the bank reference number (UTR) for your payment on invoice ${ref}.`;

@@ -75,7 +75,8 @@ export async function handleReply(agent: Agent, open: () => Db, reply: Reply): P
       await settleClaims(agent, later, reply, claims);
     });
   } catch (error) {
-    open().prepare(`DELETE FROM replies WHERE id = ? AND ${UNREAD}`).run(id);
+    const later = open();
+    if (stillThere(later, id, reply)) later.prepare(`DELETE FROM replies WHERE id = ? AND ${UNREAD}`).run(id);
     throw error;
   }
 }

@@ -14,6 +14,7 @@ export function whatWouldSettle(claim: Claim & { buyer: string; received: string
   if (due === 0) return "Nothing more. The invoice has no balance due.";
   if (claim.type === "promise")
     return `A bank payment of ${formatRupees(claim.amount!)} from ${claim.buyer} between ${formatDay(claim.received)} and ${formatDay(claim.date!)}.`;
+  if (claim.payment_id !== null) return `The other transfers ${claim.buyer} named for ${claim.invoice_ref}.`;
   if (!claim.utr) return `The bank reference number (UTR) from ${claim.buyer}.`;
   return `A bank payment from ${claim.buyer} with reference ${claim.utr} for ${formatRupees(claim.amount ?? due!)}.`;
 }
