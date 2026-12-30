@@ -5,7 +5,7 @@ import { formatDay, today } from "../lib/dates.ts";
 import { buyers, type Db, type Message, type Step } from "../lib/db.ts";
 import type { Entry } from "../lib/passbook.ts";
 import { formatRupees } from "../lib/money.ts";
-import { db } from "../lib/server.ts";
+import { db, isTraced } from "../lib/server.ts";
 import { claimDetail, countVerdicts, listClaims, overview, unreadReplies } from "../lib/view.ts";
 import { claimTitle, nothingFound, verdictWord } from "../lib/words.ts";
 import { Amount } from "./amount.tsx";
@@ -75,7 +75,7 @@ function stepIcon({ what, verdict }: Step): Picture {
 }
 
 function Detail({ store, id }: { store: Db; id: number }) {
-  const { claim, messages, entries, bank, unmatched, steps, invoice, settledBy, record, screenshot } = claimDetail(store, id);
+  const { claim, messages, entries, bank, unmatched, steps, invoice, settledBy, record, screenshot, acceptable } = claimDetail(store, id);
   return (
     <main id="claim">
       <div className={`heading ${claim.verdict}`}>
@@ -111,7 +111,8 @@ function Detail({ store, id }: { store: Db; id: number }) {
               <p>{formatDay(bank.date)}</p>
               <p>{bank.description}</p>
               <div className="bars" aria-hidden="true" />
-              {claim.verdict === "escalated" && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
+              {claim.verdict === "contradicted" && <p>What would settle this: {settledBy}</p>}
+              {acceptable && <MatchForm key={`accept-${claim.id}`} claim={claim.id} kind="accept" />}
               {claim.verdict === "proven" && <MatchForm key={`undo-${claim.id}`} claim={claim.id} kind="undo" />}
             </>
           ) : (
@@ -161,7 +162,7 @@ function Start({ people }: { people: string[] }) {
         <h1>A buyer says they paid. Did they?</h1>
         <p className="reason">Don’t trust the reply. Prove it. Credora checks every reply against your bank statement, then drafts the answer.</p>
         <Panel label="Check your first reply" title="Check a reply" icon="search"><ReplyForm buyers={people} today={today()} /></Panel>
-        <p className="help">Try the one shown here, received 24 December 2026.</p>
+        <p className="help">Try the one shown here, received 24 December 2026.{!isTraced() && " Future AGI tracing is off, because no keys are set."}</p>
       </div>
       <Pair
         verdict="open"
@@ -222,6 +223,7 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
           <dl>
             <div><dt>Statements complete to</dt><dd>{through ? formatDay(through) : "None yet"}</dd></div>
             <div><dt>Said to be paid, not proven</dt><dd>{formatRupees(unproven)}</dd></div>
+            {!isTraced() && <div><dt>Future AGI tracing</dt><dd>Off, no keys set</dd></div>}
           </dl>
         </nav>}
         {claim ? (

@@ -23,6 +23,7 @@ export function listClaims(db: Db, verdict: string | undefined): ClaimRow[] {
 export function claimDetail(db: Db, id: number) {
   const claim = one<ClaimRow>(db, `${CLAIMS} WHERE claims.id = ?`, id);
   const invoice = claim.invoice_ref === null ? null : invoiceSum(db, claim.invoice_ref);
+  const bank = claim.payment_id === null ? null : one<Payment>(db, "SELECT * FROM payments WHERE id = ?", claim.payment_id);
   return {
     claim,
     invoice,
@@ -32,7 +33,9 @@ export function claimDetail(db: Db, id: number) {
     messages: all<Message>(db, "SELECT * FROM messages WHERE claim_id = ? ORDER BY id", id),
     entries: invoice === null ? [] : account(db, invoice),
     /** The bank payment this verdict rests on. */
-    bank: claim.payment_id === null ? null : one<Payment>(db, "SELECT * FROM payments WHERE id = ?", claim.payment_id),
+    bank,
+    /** True when the owner can accept that payment: it is still unused and not more than the balance. */
+    acceptable: claim.verdict === "escalated" && bank !== null && invoice !== null && bank.amount <= invoice.balance && !all(db, "SELECT 1 FROM allocations WHERE payment_id = ?", bank.id).length,
     unmatched: unmatchedPayments(db, claim.buyer).filter(({ id }) => id !== claim.payment_id),
     steps: history(db, id),
   };

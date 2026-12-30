@@ -306,6 +306,14 @@ mark { animation: light 0.45s ease-out 0.55s backwards; }
   .tools { margin-left: 0; width: 100%; }
   .tools > button { flex: 1; padding: 0 10px; font-size: 15px; }
   dialog { padding: 24px 20px; }
+  /* Each invoice becomes a card, so the balance and the edit button are never off the side. */
+  .invoices { min-width: 0; }
+  .invoices, .invoices tbody { display: block; }
+  .invoices thead { display: none; }
+  .invoices tbody { display: grid; gap: 14px; }
+  .invoices tr { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; align-items: center; padding: 18px; background: var(--deep); border-radius: 16px; }
+  .invoices tbody th, .invoices td, .invoices tr > :nth-child(n + 4) { padding: 0; text-align: left; white-space: normal; border: 0; }
+  .invoices td[data-label]::before { content: attr(data-label); display: block; font-size: 14px; color: var(--soft); }
   .reply form, .reply .solid { width: 100%; }
   .buttons button { flex: 1; }
 }

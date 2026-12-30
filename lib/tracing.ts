@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { context, diag, DiagLogLevel } from "@opentelemetry/api";
+import { context, diag, DiagLogLevel, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { ProjectType, register } from "@traceai/fi-core";
 
@@ -13,16 +13,17 @@ function traceProblem(report: unknown): string {
 }
 
 /**
- * Claude, with every call traced to Future AGI. The provider is not global, because Next.js would then send a trace
+ * Claude, with every call traced to Future AGI. Without keys Credora still works, and nothing is traced. The provider is not global, because Next.js would then send a trace
  * for each page load too. A trace that cannot be sent is counted and its reason printed once, because otherwise nobody would know.
  */
 export function tracedAgent() {
-  if (!process.env.FI_API_KEY || !process.env.FI_SECRET_KEY) throw new Error("Set FI_API_KEY and FI_SECRET_KEY.");
+  const quiet = () => {};
+  if (!process.env.FI_API_KEY !== !process.env.FI_SECRET_KEY) throw new Error("Set both FI_API_KEY and FI_SECRET_KEY, or neither.");
+  if (!process.env.FI_API_KEY) return { client: new Anthropic(), tracer: trace.getTracer("credora"), traced: false, flush: async () => {}, close: async () => {}, unsentTraces: () => 0 };
   // Without a name the library sends the path of the Node program on this computer.
   process.env.OTEL_SERVICE_NAME ??= "credora";
   let unsent = 0;
   let printed = "";
-  const quiet = () => {};
   const error = (report: unknown) => {
     unsent++;
     const problem = traceProblem(report);
@@ -33,5 +34,6 @@ export function tracedAgent() {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const provider = register({ projectName: "credora", projectType: ProjectType.OBSERVE, setGlobalTracerProvider: false });
   const client = new Anthropic({ openTelemetry: { tracerProvider: provider, traces: { contentMode: "content" } } });
-  return { client, tracer: provider.getTracer("credora"), provider, unsentTraces: () => unsent };
+  // A failed upload has been counted and printed by then, so neither of these fails because of one.
+  return { client, tracer: provider.getTracer("credora"), traced: true, flush: () => provider.forceFlush().catch(quiet), close: () => provider.shutdown().catch(quiet), unsentTraces: () => unsent };
 }

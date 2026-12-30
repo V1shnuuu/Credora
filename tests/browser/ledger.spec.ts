@@ -273,3 +273,23 @@ test("a link to a claim that is gone opens the desk", async ({ page }) => {
   await page.goto("/?claim=999");
   await expect(page.getByRole("heading", { name: "A buyer says they paid. Did they?" })).toBeVisible();
 });
+
+test("a contradiction shows the bank payment it rests on, with nothing to accept", async ({ page }) => {
+  await reply(page, "Meenakshi Textiles", "INV-102 is paid, UTR7001");
+  await expect(stamp(page)).toHaveText("Contradicted");
+  await expect(page.locator(".figure")).toHaveText("₹9,900");
+  await expect(page.locator(".paper")).toContainText("NEFT UTR7001 MEENAKSHI TEXTILES");
+  await expect(page.getByRole("button", { name: /Accept|Undo/ })).toHaveCount(0);
+});
+
+test("on a phone every invoice shows its balance and can be edited", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/invoices");
+  const card = page.locator(".invoices tbody tr").first();
+  for (const part of [card.getByText("₹42,800").last(), card.getByRole("button", { name: "Edit" })]) {
+    const box = (await part.boundingBox())!;
+    expect(box.x >= 0 && box.x + box.width <= 390).toBe(true);
+  }
+  await card.getByRole("button", { name: "Edit" }).click();
+  await expect(dialog(page).getByLabel("Invoice number")).toHaveValue("INV-101");
+});

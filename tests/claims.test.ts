@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -744,4 +745,132 @@ test("an amount after a month or between slashes is still read", async () => {
   assert.equal(promise!.amount, 2_000_000);
   const [paid] = await send(fresh(), "Meenakshi Textiles", "INV-101/42,800/UTR7002", { invoice_ref: "INV-101", utr: "UTR7002", amount_text: "42,800" });
   assert.equal(paid!.verdict, "proven");
+});
+
+const verdicts = (db: Db) => all<Claim>(db, "SELECT * FROM claims ORDER BY id").map((claim) => claim.verdict);
+const nilgiri = (rows: string) => `date,description,amount\n${rows}`;
+
+test("one invoice paid in several transfers is proven when they add up", async () => {
+  const parts = [{ invoice_ref: "INV-301", utr: "UTR7003" }, { invoice_ref: "INV-301", utr: "UTR8100" }] as const;
+  const text = "INV-301 paid in two parts, UTR7003 and UTR8100";
+  const db = fresh();
+  importStatement(db, nilgiri("2026-12-24,IMPS UTR8100 NILGIRI FOODS,15350"), PLAIN, "2026-12-24");
+  await send(db, "Nilgiri Foods", text, ...parts);
+  assert.deepEqual([verdicts(db), balance(db, "INV-301")], [["proven", "proven"], 0]);
+
+  // The second transfer shows up later.
+  const early = fresh();
+  await send(early, "Nilgiri Foods", text, ...parts);
+  assert.deepEqual([verdicts(early), balance(early, "INV-301")], [["proven", "open"], 1_535_000]);
+  importStatement(early, nilgiri("2026-12-26,IMPS UTR8100 NILGIRI FOODS,15350"), PLAIN, "2026-12-26");
+  assert.deepEqual([verdicts(early), balance(early, "INV-301")], [["proven", "proven"], 0]);
+
+  // The buyer gives the total once for both.
+  const total = fresh();
+  importStatement(total, nilgiri("2026-12-24,IMPS UTR8100 NILGIRI FOODS,15350"), PLAIN, "2026-12-24");
+  await send(total, "Nilgiri Foods", "Paid 27,350 for INV-301, UTR7003 and UTR8100", ...parts.map((part) => ({ ...part, amount_text: "27,350" })));
+  assert.deepEqual([verdicts(total), balance(total, "INV-301")], [["proven", "proven"], 0]);
+});
+
+test("several transfers that do not add up, or are not all this buyer's, clear nothing by themselves", async () => {
+  const text = "INV-301 paid in two parts, UTR7003 and UTR8100";
+  const parts = [{ invoice_ref: "INV-301", utr: "UTR7003" }, { invoice_ref: "INV-301", utr: "UTR8100" }];
+  for (const [row, expected] of [["IMPS UTR8100 NILGIRI FOODS,10000", ["escalated", "escalated"]], ["IMPS UTR8100 NILGIRI FOODS,20000", ["escalated", "escalated"]], ["NEFT UTR8100 HARBOR HARDWARE,15350", ["escalated", "contradicted"]]] as const) {
+    const db = fresh();
+    importStatement(db, nilgiri(`2026-12-24,${row}`), PLAIN, "2026-12-24");
+    await send(db, "Nilgiri Foods", text, ...parts);
+    assert.deepEqual([verdicts(db), balance(db, "INV-301")], [expected, 2_735_000], row);
+  }
+});
+
+test("a reference is found however the buyer or the bank spaces it", async () => {
+  for (const [written, utr, bank] of [
+    ["UTR 3625 1234 5678", "3625 1234 5678", "NEFT 362512345678 HARBOR HARDWARE"],
+    ["UTR no. 362512345678", "UTR no. 362512345678", "NEFT/3625/12345678/HARBOR HARDWARE"],
+    ["ref HDFC-N3625123", "HDFC-N3625123", "NEFT CR-HDFC-N3625123-HARBOR HARDWARE"],
+    ["UTR362512345678", "UTR362512345678", "IMPS 362512345678 HARBOR HARDWARE"],
+    ["UTR 4471", "4471", "NEFT UTR4471 HARBOR HARDWARE"],
+  ] as const) {
+    const db = fresh();
+    importStatement(db, nilgiri(`2026-12-24,${bank},60000`), PLAIN, "2026-12-24");
+    const [claim] = await send(db, "Harbor Hardware", `Paid INV-201, ${written}`, { invoice_ref: "INV-201", utr });
+    assert.equal(claim!.verdict, "proven", written);
+  }
+  const db = fresh();
+  importStatement(db, nilgiri("2026-12-24,NEFT 9362512345678 HARBOR HARDWARE,60000"), PLAIN, "2026-12-24");
+  assert.equal((await send(db, "Harbor Hardware", "Paid INV-201, UTR 362512345678", { invoice_ref: "INV-201", utr: "362512345678" }))[0]!.verdict, "open");
+});
+
+test("a payment Credora matched to a promise goes to the owner when the buyer says it was for another invoice", async () => {
+  const db = fresh();
+  addInvoice(db, { ref: "INV-202", buyer: "Harbor Hardware", total: "60000", credit: "0", due: "2026-12-20" });
+  const promise = record(db, "Harbor Hardware", { type: "promise", invoice_ref: "INV-201", date: "2026-12-30" });
+  importStatement(db, later, BANK, "2026-12-28");
+  const paid = record(db, "Harbor Hardware", { invoice_ref: "INV-202", utr: "UTR7005" });
+  assert.equal(paid.verdict, "escalated");
+  assert.match(paid.reason, /matched it to a promise on INV-201.*undo that match first/i);
+  undoMatch(db, promise.id);
+  acceptPayment(db, paid.id);
+  assert.deepEqual([balance(db, "INV-201"), balance(db, "INV-202")], [6_000_000, 0]);
+});
+
+test("the owner is told when an invoice was paid twice", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  importStatement(db, nilgiri("2026-12-24,NEFT UTR8200 MEENAKSHI TEXTILES,42800"), PLAIN, "2026-12-24");
+  const again = record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR8200" });
+  assert.equal(again.verdict, "escalated");
+  assert.match(again.reason, /already paid in full.*₹42,800/);
+  assert.equal(record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7001" }).verdict, "contradicted");
+});
+
+test("a statement cannot be complete up to a day far ahead", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { type: "promise", invoice_ref: "INV-102", date: "2026-12-30" });
+  assert.throws(() => importStatement(db, later, BANK, "2099-12-31"), /has not happened yet/);
+  assert.equal(verdict(db), "open");
+});
+
+test("the bank payment a contradiction rests on is shown", () => {
+  const db = fresh();
+  const small = record(db, "Meenakshi Textiles", { invoice_ref: "INV-102", utr: "UTR7001" });
+  assert.equal(claimDetail(db, small.id).bank!.amount, 990_000);
+  record(db, "Nilgiri Foods", { type: "promise", invoice_ref: "INV-301", date: "2026-12-25" });
+  importStatement(db, later, BANK, "2026-12-31");
+  assert.equal(claimDetail(db, 2).bank!.date, "2026-12-26");
+  assert.throws(() => undoMatch(db, small.id), /no match to undo/);
+  assert.throws(() => acceptPayment(db, small.id), /no payment to accept/);
+});
+
+test("everyday promise dates are worked out", () => {
+  for (const [text, date] of [
+    ["this Friday", "2026-12-25"], ["coming Friday", "2026-12-25"], ["28/12", "2026-12-28"], ["28-12", "2026-12-28"], ["by 5/1", "2027-01-05"], ["28/12/2026", "2026-12-28"], ["in 3 days", "2026-12-27"], ["within 2 weeks", "2027-01-07"],
+    ["in a week", "2026-12-31"], ["day after tomorrow", "2026-12-26"], ["month end", "2026-12-31"], ["end of the month", "2026-12-31"], ["kal", "2026-12-25"], ["kal tak", "2026-12-25"], ["parso", "2026-12-26"], ["28 Dec ko", "2026-12-28"],
+    ["next Friday", null], ["31/2", null], ["12/28", null], ["in 200 days", null], ["this week", null],
+  ] as const) assert.equal(resolveDate(text, "2026-12-24"), date, text);
+});
+
+test("a reply removed while it is being read records nothing", async () => {
+  const db = fresh();
+  let release = () => {};
+  const gate = new Promise<void>((done) => (release = done));
+  const agent = readsBoth();
+  const create = agent.client.messages.create as unknown as () => Promise<unknown>;
+  const reading = handleReply({ ...agent, client: { messages: { create: async () => (await gate, create()) } } as unknown as Anthropic }, () => db, twoClaims);
+  removeUnread(db, unreadReplies(db)[0]!.id);
+  void handleReply(stopped(), () => db, { ...twoClaims, text: "Another reply" }); // It may get the same number.
+  release();
+  await assert.rejects(reading, /removed while it was being read/);
+  assert.deepEqual([all(db, "SELECT * FROM claims").length, balance(db, "INV-101")], [0, 4_280_000]);
+});
+
+test("a very long reply is refused before Claude is called", async () => {
+  await assert.rejects(handleReply(scripted(), fresh, { ...twoClaims, text: "x".repeat(4001) }), /longer than 4,000/);
+});
+
+test("Credora runs without Future AGI keys and says so, but not with only one of them", () => {
+  const start = (env: object) => execFileSync(process.execPath, ["-e", "import('./lib/tracing.ts').then(({ tracedAgent }) => console.log(tracedAgent().traced)).catch((error) => console.log(error.message))"], { encoding: "utf8", env: { ...process.env, ANTHROPIC_API_KEY: "x", FI_API_KEY: "", FI_SECRET_KEY: "", ...env } }).trim();
+  assert.equal(start({}), "false");
+  assert.equal(start({ FI_API_KEY: "x", FI_SECRET_KEY: "x" }), "true");
+  assert.match(start({ FI_API_KEY: "x" }), /both/);
 });

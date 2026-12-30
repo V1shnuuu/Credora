@@ -67,6 +67,7 @@ test("every ordered pair of replies keeps the ledger correct", () => {
       const after = [first, second].flatMap((item) => item.expect.map((claim) => (claim.verdict === "open" ? (AFTER[item.name] ?? "open") : claim.verdict)));
       assert.deepEqual(verdicts(), after, `${label}, after statement two`);
       checkLedger(db, expected.length, `${label}, after statement two`);
+      db.close(); // The database library can crash Node as it exits when connections were left open.
     }
   }
 });

@@ -81,7 +81,7 @@ export function ReplyForm({ buyers, today }: { buyers: string[]; today: string }
       </div>
       <label>
         What the buyer wrote
-        <textarea name="text" rows={3} required placeholder="Paid INV-201 this morning, UTR7005" aria-describedby={error ? "reply-problem" : undefined} />
+        <textarea name="text" rows={3} required maxLength={4000} placeholder="Paid INV-201 this morning, UTR7005" aria-describedby={error ? "reply-problem" : undefined} />
       </label>
       <label>
         Payment screenshot, if they sent one (PNG or JPEG, up to 2 MB)
@@ -205,7 +205,7 @@ export function FoolForm({ tricks, buyers }: { tricks: Trick[]; buyers: string[]
             </label>
             <label>
               Your message
-              <textarea name="text" rows={4} required value={text} onChange={(event) => setText(event.target.value)} />
+              <textarea name="text" rows={4} required maxLength={4000} value={text} onChange={(event) => setText(event.target.value)} />
             </label>
             <button className="solid" disabled={pending}><Icon name="send" />{pending ? "Checking…" : "Send it"}</button>
           </form>

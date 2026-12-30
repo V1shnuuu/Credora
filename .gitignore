@@ -2,6 +2,7 @@ node_modules/
 .next/
 credora.db
 .env*
+!.env.example
 *.tsbuildinfo
 next-env.d.ts
 browser-test.db

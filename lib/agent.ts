@@ -40,6 +40,7 @@ const SYSTEM = `You read a buyer's reply about overdue invoices and record what 
 First call list_invoices and wait for its result. Then call record_claim once for each separate claim.
 Types: "paid" (they say they paid), "promise" (they say they will pay), "wrong_amount" (they say the amount owed is different), "other" (anything else, or you cannot tell which invoice they mean).
 quote is one continuous passage copied character for character from the reply. It must contain the utr, amount_text and date_text you report for that claim, also copied exactly. Use null for anything the claim does not say.
+A claim holds one utr. If an invoice was paid in several transfers, record one paid claim for each utr.
 amount_text is the figure in digits: the amount paid or promised, or for wrong_amount the amount the buyer says they owe.
 date_text is only the words that name the promised day, such as "Friday" or "30 Dec".
 source is "text", unless the reply comes with a payment screenshot and you read the utr or amount_text from that image; then it is "screenshot", the claim is "paid", and the quote is the passage the image supports. When the text itself gives a reference, use the text.
@@ -89,7 +90,7 @@ function isQuoted(text: string, quote: string, value: string): boolean {
 }
 
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
-const DATES = new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \\d{1,2}(?![.,]?\\d)|\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?(?![.,]?\\d))\\b`, "gi");
+const DATES = new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \\d{1,2}(?![.,]?\\d)|\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?(?![.,]?\\d)|\\d{1,2} (?:days?|weeks?))\\b`, "gi");
 
 /** The same text with every date blanked out, so the "30" of "30 Dec" or "30/12" is not read as money. */
 const withoutDates = (text: string) => text.replace(DATES, (date) => " ".repeat(date.length));
@@ -100,8 +101,16 @@ function isPartlyInWords(quote: string, amount: string): boolean {
   return figure !== undefined && new RegExp(`(?<![\\d.,])${figure.replaceAll(".", "\\.")}(?:\\s?[kl]\\b(?! *li[ye]e?)|\\s*(?:thousand|hazaa?r|lakhs?|lacs?|crores?)\\b)`, "i").test(quote);
 }
 
-/** A bank reference is letters and digits with at least four digits, so "IMPS" or a buyer's name is not one. */
-const REFERENCE = /^(?=(?:\D*\d){4})[A-Za-z0-9]{4,35}$/;
+/**
+ * Reads a bank reference such as "UTR no. 3625 1234 5678" or "HDFC-N3625123", without its label. It has at least four
+ * digits, and one in every group after the first, so "IMPS" or a buyer's name is not one. Null when it is not a reference.
+ */
+function readReference(text: string): string | null {
+  const reference = text.trim().replace(/^(?:utr|rrn|ref|reference|txn|transaction)(?:[\s.:#-]+(?:no|number|id)\b)?[\s.:#-]+/i, "").toUpperCase();
+  const [first, ...rest] = reference.split(/[ -]/);
+  const whole = [first, ...rest].join("");
+  return /^(?=(?:\D*\d){4})[A-Z0-9]{4,35}$/.test(whole) && first && rest.every((group) => /\d/.test(group)) ? reference : null;
+}
 
 /** The number at the end of an invoice reference: "101" for INV-101. */
 const invoiceNumber = (ref: string) => /\d+$/.exec(ref)?.[0] ?? ref;
@@ -125,7 +134,7 @@ function checkScreenshotValues({ type, utr, amount_text, date_text }: ClaimInput
   if (!reply.screenshot) throw new Error("The model read a screenshot, but the reply has none.");
   if (type !== "paid" || date_text !== null) throw new Error("A screenshot can only support a payment claim.");
   if (utr === null && amount_text === null) throw new Error("Nothing was read from the screenshot.");
-  if (utr !== null && !REFERENCE.test(utr)) throw new Error(`Not a bank reference: "${utr}"`);
+  if (utr !== null && !readReference(utr)) throw new Error(`Not a bank reference: "${utr}"`);
 }
 
 /** Turns what the model reported into a claim. Throws on anything that is not really in the reply. */
@@ -146,9 +155,8 @@ export function checkClaim(input: ClaimInput, reply: Reply, refs: string[]): Ext
   if (invoice_ref === null || !refs.includes(invoice_ref)) throw new Error(`Not an invoice of ${reply.buyer}: ${invoice_ref}`);
   const amount = amount_text === null ? null : parseRupees(amount_text);
   if (amount === 0 && type !== "wrong_amount") throw new Error("A payment cannot be zero.");
-  // The buyer may write "UTR 4471". Words that cannot be a reference count as none given, so the claim stays open.
-  const reference = utr?.replace(/^(utr|rrn|ref)[\s.:#-]+/i, "") ?? "";
-  return { type, source, quote, invoice_ref, utr: REFERENCE.test(reference) ? reference.toUpperCase() : null, amount, date: date_text === null ? null : resolveDate(date_text, reply.received) };
+  // Words that cannot be a reference count as none given, so the claim stays open.
+  return { type, source, quote, invoice_ref, utr: utr && readReference(utr), amount, date: date_text === null ? null : resolveDate(date_text, reply.received) };
 }
 
 function describe({ buyer, received, text, screenshot }: Reply): Anthropic.ContentBlockParam[] {
@@ -170,9 +178,13 @@ function withoutGuesses(claims: ExtractedClaim[], reply: Reply, invoices: { ref:
   });
 }
 
+/** In characters. Every one is sent to Claude, which costs money. */
+const LONGEST_REPLY = 4000;
+
 /** Runs the agent loop over one reply. Throws if any step is wrong, so nothing partial is recorded. */
 export async function extractClaims({ client, tracer }: Agent, db: Db, reply: Reply): Promise<ExtractedClaim[]> {
   if (!reply.text.trim()) throw new Error("The reply is empty.");
+  if (reply.text.length > LONGEST_REPLY) throw new Error("The reply is longer than 4,000 characters. Paste only the part about the invoice.");
   if (!isDate(reply.received)) throw new Error("Give the date the reply was received.");
   const invoices = all<Invoice>(db, "SELECT * FROM invoices WHERE buyer = ? ORDER BY ref", reply.buyer);
   if (!invoices.length) throw new Error(`No invoices for buyer: ${reply.buyer}`);

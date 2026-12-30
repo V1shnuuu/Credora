@@ -1,5 +1,5 @@
 import { parseCsv } from "./csv.ts";
-import { isDate, readBankDate } from "./dates.ts";
+import { formatDay, isDate, readBankDate, today } from "./dates.ts";
 import { all, transaction, type Db } from "./db.ts";
 import { draftMessages } from "./messages.ts";
 import { parseRupees } from "./money.ts";
@@ -64,6 +64,8 @@ function refuseChanged(db: Db, rows: Row[]): void {
 /** Imports a bank statement that is complete up to `through`, then re-judges open claims. Rows seen before are left as they are. */
 export function importStatement(db: Db, csv: string, columns: Columns, through: string): void {
   if (!isDate(through)) throw new Error("Give the date the statement is complete up to.");
+  // One day of slack for time zones. A mistyped year would break every open promise and could not be taken back.
+  if (Date.parse(through) > Date.parse(today()) + 86_400_000) throw new Error(`${formatDay(through)} has not happened yet, so the statement cannot be complete up to it.`);
   const [covered] = all<{ through: string }>(db, "SELECT through FROM coverage");
   if (covered && through < covered.through) throw new Error(`Statements already cover up to ${covered.through}.`);
   const rows = readRows(csv, columns, through);

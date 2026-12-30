@@ -8,15 +8,19 @@ import { settleClaims } from "../lib/reply.ts";
 import { seed } from "../lib/seed.ts";
 import { tracedAgent } from "../lib/tracing.ts";
 
-type Case = { name: string; buyer: string; text: string; expect: { type: string; invoice: string | null; verdict: string }[] };
 type Fields = { type: string; invoice: string; utr: string | null; rupees: number | null; date: string | null };
+type Case = { name: string; buyer: string; text: string; expect: { type: string; invoice: string | null; verdict: string }[] };
 /** `why` is the evaluator's own explanation. Notes are failures. */
 type Result = { verdicts: boolean; fields: boolean; groundedness: string | null; why: string; notes: string[] };
 
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
-const cases: Case[] = read("data/replies.json");
-/** "other" claims have no reliable expected fields, so cases with only those are absent here. */
-const expectedFields: Record<string, Fields[]> = read("data/expected-fields.json");
+/** `npm run evals` runs the first 30 replies. `npm run evals:new` runs later ones, kept apart so that the 30 stay comparable. */
+const isNew = process.argv[2] === "new";
+const cases: Case[] = read(isNew ? "data/replies-new.json" : "data/replies.json");
+/** "other" claims have no reliable expected fields, so cases with only those have none here. The new replies hold their own. */
+const expectedFields: Record<string, Fields[]> = isNew
+  ? Object.fromEntries(cases.map(({ name, expect }) => [name, (expect as (Fields & { verdict: string })[]).filter(({ type }) => type !== "other")]))
+  : read("data/expected-fields.json");
 
 const list = (rows: unknown[][]) => rows.map((row) => row.map((cell) => cell ?? "-").join("/")).sort().join(", ");
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -101,6 +105,7 @@ function version(): string {
 console.warn = (...parts: unknown[]) => console.log("warning:", ...parts.filter((part) => typeof part === "string"));
 
 const agent = tracedAgent();
+if (!agent.traced) throw new Error("Set FI_API_KEY and FI_SECRET_KEY. The evaluation needs Future AGI.");
 const evaluator = new Evaluator();
 const results: Result[] = [];
 let stopped: string | null = null;
@@ -125,8 +130,7 @@ try {
     }
   }
 } finally {
-  // A failed upload is counted below, so it must not hide the results.
-  await agent.provider.shutdown().catch(() => {});
+  await agent.close();
   const count = (test: (result: Result) => boolean) => `${results.filter(test).length} of ${cases.length}`;
   console.log(`\nAttempted:            ${count(() => true)}`);
   console.log(`Verdicts correct:     ${count((r) => r.verdicts)}`);

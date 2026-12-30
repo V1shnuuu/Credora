@@ -46,18 +46,26 @@ function calendarDate(day: string, month: string, year: string | undefined, rece
 
 function read(words: string, received: string): string | null {
   const start = Date.parse(received);
-  if (words === "today") return received;
-  if (words === "tomorrow") return toIso(start + DAY);
-  const weekday = WEEKDAYS.findIndex((name) => name === words || name.slice(0, 3) === words);
+  // In a promise the Hindi "kal" means tomorrow and "parso" the day after, although both can also look back.
+  if (words === "today" || words === "aaj") return received;
+  if (words === "tomorrow" || words === "kal") return toIso(start + DAY);
+  if (words === "day after tomorrow" || words === "parso") return toIso(start + 2 * DAY);
+  if (/^(?:the )?(?:month end|end of (?:the |this )?month)$/.test(words)) return toIso(Date.UTC(Number(received.slice(0, 4)), Number(received.slice(5, 7)), 0));
+  const ahead = /^(?:in|within) (\d{1,2}|an?|one) (day|week)s?$/.exec(words);
+  if (ahead) return toIso(start + (Number(ahead[1]) || 1) * (ahead[2] === "week" ? 7 : 1) * DAY);
+  const numbers = /^(\d{1,2})[/-](\d{1,2})$/.exec(words);
+  if (numbers) return MONTHS[Number(numbers[2]) - 1] ? calendarDate(numbers[1]!, MONTHS[Number(numbers[2]) - 1]!, undefined, received) : null;
+  const named = words.replace(/^(?:this|coming) /, "");
+  const weekday = WEEKDAYS.findIndex((name) => name === named || name.slice(0, 3) === named);
   if (weekday >= 0) {
-    const ahead = (weekday - new Date(start).getUTCDay() + 7) % 7;
-    return ahead === 0 ? null : toIso(start + ahead * DAY);
+    const days = (weekday - new Date(start).getUTCDay() + 7) % 7;
+    return days === 0 ? null : toIso(start + days * DAY);
   }
   const dayFirst = DAY_FIRST.exec(words);
   if (dayFirst) return calendarDate(dayFirst[1]!, dayFirst[2]!, dayFirst[3], received);
   const monthFirst = MONTH_FIRST.exec(words);
   if (monthFirst) return calendarDate(monthFirst[2]!, monthFirst[1]!, monthFirst[3], received);
-  return words;
+  return readBankDate(words);
 }
 
 /**
@@ -65,7 +73,7 @@ function read(words: string, received: string): string | null {
  * Null when the words do not name one real day within 90 days, so the owner decides.
  */
 export function resolveDate(text: string, received: string): string | null {
-  const date = read(text.trim().toLowerCase().replace(/^(on|by) /, ""), received);
+  const date = read(text.trim().toLowerCase().replace(/^(on|by|till|until) /, "").replace(/ (ko|tak)$/, ""), received);
   if (date === null || !isDate(date)) return null;
   const days = (Date.parse(date) - Date.parse(received)) / DAY;
   return days >= 0 && days <= 90 ? date : null;

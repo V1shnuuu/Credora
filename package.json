@@ -6,14 +6,15 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "seed": "node scripts/seed.ts",
+    "seed": "node --env-file-if-exists=.env scripts/seed.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "test:browser": "playwright test",
-    "evals": "node scripts/evals.ts"
+    "evals": "node --env-file-if-exists=.env scripts/evals.ts",
+    "evals:new": "node --env-file-if-exists=.env scripts/evals.ts new"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

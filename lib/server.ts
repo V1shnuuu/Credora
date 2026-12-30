@@ -10,6 +10,9 @@ export function db(): Db {
   return store;
 }
 
+/** Whether runs are traced to Future AGI. */
+export const isTraced = () => Boolean(process.env.FI_API_KEY && process.env.FI_SECRET_KEY);
+
 export function agent() {
   shared ??= tracedAgent();
   return shared;

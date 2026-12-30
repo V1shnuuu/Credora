@@ -47,11 +47,11 @@ export default function Invoices() {
                 <tr key={invoice.ref}>
                   <th scope="row">{invoice.ref}</th>
                   <td><span className="buyer"><Avatar name={invoice.buyer} />{invoice.buyer}</span></td>
-                  <td>{formatDay(invoice.due)}</td>
-                  <td>{formatRupees(invoice.total)}</td>
-                  <td>{formatRupees(invoice.credit)}</td>
-                  <td>{formatRupees(invoice.paid)}<Bar total={invoice.total} paid={invoice.paid} credit={invoice.credit} /></td>
-                  <td><strong>{formatRupees(invoice.balance)}</strong></td>
+                  <td data-label="Due date">{formatDay(invoice.due)}</td>
+                  <td data-label="Total">{formatRupees(invoice.total)}</td>
+                  <td data-label="Credit">{formatRupees(invoice.credit)}</td>
+                  <td data-label="Paid">{formatRupees(invoice.paid)}<Bar total={invoice.total} paid={invoice.paid} credit={invoice.credit} /></td>
+                  <td data-label="Still due"><strong>{formatRupees(invoice.balance)}</strong></td>
                   <td><Panel label="Edit" icon="edit" title={`Edit ${invoice.ref}`} look="small"><InvoiceForm buyers={known} invoice={invoice} /></Panel></td>
                 </tr>
               ))}

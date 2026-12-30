@@ -54,6 +54,11 @@ export function settleClaims({ tracer }: Pick<Agent, "tracer">, db: Db, reply: R
   });
 }
 
+/** False once the owner removed a reply. Its words are compared too, because a newer reply can get the same number. */
+function stillThere(db: Db, id: number, { buyer, text, received }: Reply): boolean {
+  return all(db, "SELECT 1 FROM replies WHERE id = ? AND buyer = ? AND text = ? AND received = ?", id, buyer, text, received).length > 0;
+}
+
 /** Reads a new reply. If the app stops before the end, the saved reply is finished later. If the reading itself fails, nothing is kept. */
 export async function handleReply(agent: Agent, open: () => Db, reply: Reply): Promise<void> {
   const store = open();
@@ -65,7 +70,9 @@ export async function handleReply(agent: Agent, open: () => Db, reply: Reply): P
     await inSpan(agent.tracer, "handle_reply", "CHAIN", reply.text, async () => {
       const claims = await extractClaims(agent, store, reply);
       // A new connection, because a hosted database drops one that is idle while Claude works.
-      await settleClaims(agent, open(), reply, claims);
+      const later = open();
+      if (!stillThere(later, id, reply)) throw new Error("This reply was removed while it was being read. Nothing was recorded.");
+      await settleClaims(agent, later, reply, claims);
     });
   } catch (error) {
     open().prepare(`DELETE FROM replies WHERE id = ? AND ${UNREAD}`).run(id);
@@ -87,7 +94,7 @@ export async function readAgain(agent: Agent, open: () => Db, id: number): Promi
     const claims = await extractClaims(agent, store, reply);
     // Someone else may have finished or removed it in the meantime.
     const later = open();
-    if (find(later)) await settleClaims(agent, later, reply, claims);
+    if (find(later) && stillThere(later, id, reply)) await settleClaims(agent, later, reply, claims);
   });
 }
 

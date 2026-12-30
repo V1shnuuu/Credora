@@ -1,9 +1,9 @@
 import { formatDay, today } from "./dates.ts";
-import { all, balance, buyers, one, transaction, type Allocation, type Claim, type Db, type Payment, type Verdict } from "./db.ts";
+import { all, balance, buyers, one, transaction, type Allocation, type Claim, type Db, type Invoice, type Payment, type Verdict } from "./db.ts";
 import { addStep } from "./history.ts";
 import { draftMessages } from "./messages.ts";
 import { formatRupees } from "./money.ts";
-import { mentions, namedBuyer } from "./payer.ts";
+import { hasReference, namedBuyer } from "./payer.ts";
 import { VERDICT_STEP } from "./words.ts";
 
 /** `payment_id` is the bank payment a verdict rests on: one that was matched, or one the owner may accept. */
@@ -24,7 +24,8 @@ function allocations(db: Db, paymentId: number): Allocation[] {
 }
 
 function paymentsWithReference(db: Db, utr: string): Payment[] {
-  return all<Payment>(db, "SELECT * FROM payments WHERE instr(upper(description), upper(?)) > 0", utr).filter(({ description }) => mentions(description, utr));
+  // The database narrows it down by the last characters, which no spacing can hide for long.
+  return all<Payment>(db, "SELECT * FROM payments WHERE instr(upper(description), upper(?)) > 0", utr.slice(-2)).filter(({ description }) => hasReference(description, utr));
 }
 
 /** The parts of a bank description that can tell one transfer from another. */
@@ -51,12 +52,39 @@ function judgeSharedTransfer(db: Db, claimed: { ref: string; amount: number | nu
   const owed = refs.map((ref) => ({ ref, due: balance(db, ref) }));
   const list = refs.join(" and ");
   const wrong = claimed.find(({ ref, amount }) => amount !== null && amount !== payment.amount && amount !== balance(db, ref));
-  if (wrong) return outcome("escalated", `${found} It is claimed for ${list}, but the buyer said ${formatRupees(wrong.amount!)} for ${wrong.ref}.`);
+  if (wrong) return outcome("escalated", `${found} It is claimed for ${list}, but the buyer said ${formatRupees(wrong.amount!)} for ${wrong.ref}.`, payment.id);
   const total = owed.reduce((sum, { due }) => sum + due, 0);
   if (total !== payment.amount || owed.some(({ due }) => due === 0))
-    return outcome("escalated", `${found} It is claimed for ${list}, which owe ${formatRupees(total)} together.`);
+    return outcome("escalated", `${found} It is claimed for ${list}, which owe ${formatRupees(total)} together.`, payment.id);
   for (const { ref, due } of owed) allocate(db, payment.id, ref, due);
   return outcome("proven", `${found} It pays ${list} in full.`, payment.id);
+}
+
+/** The references one reply gives for one invoice. */
+function referencesFor(db: Db, claim: OpenClaim): string[] {
+  return all<{ utr: string }>(db, "SELECT DISTINCT utr FROM claims WHERE reply_id = ? AND type = 'paid' AND invoice_ref = ? AND utr IS NOT NULL ORDER BY utr", claim.reply_id, claim.invoice_ref).map(({ utr }) => utr);
+}
+
+/** Judges one of several transfers that a reply names for one invoice. They must add up to the balance, unless one has not arrived yet. */
+function judgeParts(db: Db, claim: OpenClaim, payment: Payment, references: string[], found: string): Outcome {
+  const ref = claim.invoice_ref!;
+  const known = buyers(db);
+  const free = (part: Payment) => !allocations(db, part.id).length;
+  const usable = (part: Payment) => namedBuyer(part.description, known) === claim.buyer && allocations(db, part.id).every((used) => used.invoice_ref === ref) && !(free(part) && usedTwin(db, part, claim.buyer));
+  const rows = references.map((utr) => ({ utr, parts: paymentsWithReference(db, utr) }));
+  const bad = rows.find(({ parts }) => parts.length > 1 || !parts.every(usable));
+  if (bad) return outcome("escalated", `${found} The buyer also names ${bad.utr}, which cannot be used for ${ref}.`, payment.id);
+
+  const parts = rows.flatMap((row) => row.parts).filter((part, at, every) => every.findIndex(({ id }) => id === part.id) === at);
+  const sum = (some: Payment[]) => some.reduce((total, { amount }) => total + amount, 0);
+  const missing = rows.some((row) => !row.parts.length);
+  if (claim.amount !== null && (missing || claim.amount !== sum(parts))) return outcome("escalated", `${found} The buyer said ${formatRupees(claim.amount)}.`, payment.id);
+  const due = balance(db, ref);
+  const unused = parts.filter(free);
+  if (missing ? sum(unused) >= due : sum(unused) !== due)
+    return outcome("escalated", `${found} The ${parts.length} transfers named for ${ref} come to ${formatRupees(sum(parts))}, which does not fit the balance of ${formatRupees(due)}.`, payment.id);
+  for (const part of unused) allocate(db, part.id, ref, part.amount);
+  return outcome("proven", `${found} It is one of ${references.length} transfers named for ${ref}.`, payment.id);
 }
 
 function judgePaid(db: Db, claim: OpenClaim): Outcome {
@@ -66,17 +94,26 @@ function judgePaid(db: Db, claim: OpenClaim): Outcome {
   if (!payment) return outcome("open", `Reference ${claim.utr} is not in any uploaded statement.`);
   if (second) return outcome("escalated", `More than one bank payment mentions reference ${claim.utr}.`);
   const payer = namedBuyer(payment.description, buyers(db));
-  if (payer !== null && payer !== claim.buyer) return outcome("contradicted", `Reference ${claim.utr} is a payment from ${payer}.`);
+  if (payer !== null && payer !== claim.buyer) return outcome("contradicted", `Reference ${claim.utr} is a payment from ${payer}.`, payment.id);
   const found = `Statement shows ${formatRupees(payment.amount)} on ${formatDay(payment.date)} with reference ${claim.utr}.`;
 
   const used = allocations(db, payment.id);
   const mine = used.find((allocation) => allocation.invoice_ref === ref);
   if (mine) {
-    if (claim.amount !== null && claim.amount !== payment.amount && claim.amount !== mine.amount)
-      return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`);
+    const named = referencesFor(db, claim).flatMap((utr) => paymentsWithReference(db, utr));
+    const together = named.length > 1 ? named.reduce((total, { amount }) => total + amount, 0) : payment.amount;
+    if (claim.amount !== null && ![payment.amount, mine.amount, together].includes(claim.amount))
+      return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`, payment.id);
     return outcome("proven", found, payment.id);
   }
-  if (used.length) return outcome("contradicted", `Reference ${claim.utr} already paid invoice ${used[0]!.invoice_ref}.`);
+  if (used.length) {
+    const other = used[0]!.invoice_ref;
+    // The buyer's own words are better evidence than a match Credora made from the amount alone.
+    const named = all(db, "SELECT 1 FROM claims WHERE type = 'paid' AND verdict = 'proven' AND payment_id = ?", payment.id).length > 0;
+    return named
+      ? outcome("contradicted", `Reference ${claim.utr} already paid invoice ${other}.`, payment.id)
+      : outcome("escalated", `${found} Credora matched it to a promise on ${other}, but the buyer says it is for ${ref}. If the buyer is right, undo that match first.`, payment.id);
+  }
   if (payer === null) {
     const said = claim.amount !== null && claim.amount !== payment.amount ? ` The buyer said ${formatRupees(claim.amount)}.` : "";
     return outcome("escalated", `${found}${said} The bank's description does not name ${claim.buyer}.`, payment.id);
@@ -91,18 +128,23 @@ function judgePaid(db: Db, claim: OpenClaim): Outcome {
   );
   if (claimed.some((other) => other.ref !== ref)) return judgeSharedTransfer(db, claimed, payment, found);
 
+  const references = referencesFor(db, claim);
+  if (references.length > 1 && claim.amount !== payment.amount) return judgeParts(db, claim, payment, references, found);
   if (claim.amount !== null && claim.amount !== payment.amount)
-    return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`);
+    return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`, payment.id);
   const due = balance(db, ref);
+  const { total, credit } = one<Invoice>(db, "SELECT * FROM invoices WHERE ref = ?", ref);
+  if (due === 0 && payment.amount === total - credit)
+    return outcome("escalated", `${found} ${ref} was already paid in full, so this looks like a second payment. You may owe ${claim.buyer} ${formatRupees(payment.amount)}.`, payment.id);
   // At a zero balance there is nothing to pay more than, so the reference is simply wrong.
-  if (payment.amount > due && (claim.amount !== null || due > 0)) return outcome("escalated", `${found} That is ${formatRupees(payment.amount - due)} more than the balance.`);
+  if (payment.amount > due && (claim.amount !== null || due > 0)) return outcome("escalated", `${found} That is ${formatRupees(payment.amount - due)} more than the balance.`, payment.id);
   if (claim.amount === null && payment.amount !== due) {
     const short = due - payment.amount;
     if (short > 0 && short <= due * TDS_LIMIT) {
       const share = Math.round((1000 * short) / due) / 10;
       return outcome("escalated", `${found} That is ${formatRupees(short)} (${share}%) short of the balance. It may be tax deducted at source (TDS).`, payment.id);
     }
-    return outcome("contradicted", `${found} The balance was ${formatRupees(due)}.`);
+    return outcome("contradicted", `${found} The balance was ${formatRupees(due)}.`, payment.id);
   }
   allocate(db, payment.id, ref, payment.amount);
   return outcome("proven", found, payment.id);
@@ -156,7 +198,7 @@ function judgePromise(db: Db, claim: OpenClaim): Outcome {
     return outcome("escalated", `${amount} arrived on ${formatDay(nameless.date)}, but the bank's description does not name ${claim.buyer}: "${nameless.description}".`, nameless.id);
   const late = latePayment(db, claim);
   const missed = `Uploaded statements show no payment of ${amount} by ${formatDay(claim.date)}.`;
-  return outcome("contradicted", late ? `${missed} One arrived later, on ${formatDay(late.date)}.` : missed);
+  return outcome("contradicted", late ? `${missed} One arrived later, on ${formatDay(late.date)}.` : missed, late?.id ?? null);
 }
 
 function judgeWrongAmount(db: Db, claim: OpenClaim): Outcome {

@@ -1,5 +1,5 @@
 import type { Agent } from "./agent.ts";
-import { all, balance, openDb, type Claim, type Invoice, type Message, type Verdict } from "./db.ts";
+import { all, balance, openDb, type Claim, type Db, type Invoice, type Message, type Verdict } from "./db.ts";
 import { handleReply } from "./reply.ts";
 import { seed } from "./seed.ts";
 import { claimTitle, verdictWord } from "./words.ts";
@@ -22,7 +22,15 @@ export type Practice = {
 /** Checks one reply on a fresh copy of the demo ledger that is thrown away afterwards. The real ledger is never touched. */
 export async function practise(agent: Agent, buyer: string, text: string): Promise<Practice> {
   const db = openDb(":memory:");
-  seed(db);
+  try {
+    seed(db);
+    return await practiseOn(db, agent, buyer, text);
+  } finally {
+    db.close();
+  }
+}
+
+async function practiseOn(db: Db, agent: Agent, buyer: string, text: string): Promise<Practice> {
   const mine = all<Invoice>(db, "SELECT * FROM invoices WHERE buyer = ? ORDER BY ref", buyer).map(({ ref }) => ({ ref, before: balance(db, ref) }));
   await handleReply(agent, () => db, { buyer, text, received: "2026-12-24", screenshot: null });
   const claims = all<Claim>(db, "SELECT * FROM claims ORDER BY id");

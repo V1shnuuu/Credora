@@ -38,7 +38,7 @@ export async function addReply(form: FormData): Promise<Result> {
     const screenshot = file instanceof File && file.size > 0 ? readScreenshot(new Uint8Array(await file.arrayBuffer())) : null;
     const traced = agent();
     // Vercel can pause the app once it has answered, so the traces are sent before that.
-    after(() => traced.provider.forceFlush());
+    after(() => traced.flush());
     return handleReply(traced, db, { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received"), screenshot });
   });
 }
@@ -49,7 +49,7 @@ export async function settleUnread(form: FormData): Promise<Result> {
     const id = Number(field(form, "reply"));
     if (field(form, "what") === "remove") return removeUnread(db(), id);
     const traced = agent();
-    after(() => traced.provider.forceFlush());
+    after(() => traced.flush());
     return readAgain(traced, db, id);
   });
 }
@@ -80,7 +80,7 @@ export async function tryToFool(form: FormData): Promise<Result & { practice: Pr
   let practice: Practice | null = null;
   const result = await attempt(async () => {
     const traced = agent();
-    after(() => traced.provider.forceFlush());
+    after(() => traced.flush());
     practice = await practise(traced, field(form, "buyer"), field(form, "text"));
   });
   return { ...result, practice };
