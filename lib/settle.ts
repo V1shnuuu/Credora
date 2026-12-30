@@ -27,13 +27,33 @@ function paymentsWithReference(db: Db, utr: string): Payment[] {
   return all<Payment>(db, "SELECT * FROM payments WHERE instr(upper(description), upper(?)) > 0", utr).filter(({ description }) => mentions(description, utr));
 }
 
-/** Matches one transfer to every invoice the same reply claims it paid, if it equals their balances exactly. */
-function judgeSharedTransfer(db: Db, claim: OpenClaim, payment: Payment, refs: string[], found: string): Outcome {
+/** The parts of a bank description that can tell one transfer from another. */
+const numbered = (description: string) => (description.toUpperCase().match(/[A-Z0-9]+/g) ?? []).filter((word) => word.replace(/\D/g, "").length >= 4);
+
+/**
+ * A used payment that may be this same transfer in other words, because banks describe one transfer differently in
+ * different files. Same buyer, day and amount, unless both descriptions carry references and share none.
+ */
+function usedTwin(db: Db, payment: Payment, buyer: string): Payment | undefined {
+  const known = buyers(db);
+  const mine = numbered(payment.description);
+  return all<Payment>(db, "SELECT * FROM payments WHERE date = ? AND amount = ? AND id != ? AND EXISTS (SELECT 1 FROM allocations WHERE payment_id = payments.id)", payment.date, payment.amount, payment.id).find(({ description }) => {
+    const theirs = numbered(description);
+    return namedBuyer(description, known) === buyer && (!mine.length || !theirs.length || mine.some((word) => theirs.includes(word)));
+  });
+}
+
+const twinReason = (found: string, twin: Payment) => `${found} It may be the same transfer as "${twin.description}", which is already matched.`;
+
+/** Matches one transfer to every invoice the same reply claims it paid, if it equals their balances exactly and no stated amount disagrees. */
+function judgeSharedTransfer(db: Db, claimed: { ref: string; amount: number | null }[], payment: Payment, found: string): Outcome {
+  const refs = [...new Set(claimed.map(({ ref }) => ref))];
   const owed = refs.map((ref) => ({ ref, due: balance(db, ref) }));
   const list = refs.join(" and ");
-  const stated = claim.amount === null || claim.amount === payment.amount || claim.amount === balance(db, claim.invoice_ref!);
+  const wrong = claimed.find(({ ref, amount }) => amount !== null && amount !== payment.amount && amount !== balance(db, ref));
+  if (wrong) return outcome("escalated", `${found} It is claimed for ${list}, but the buyer said ${formatRupees(wrong.amount!)} for ${wrong.ref}.`);
   const total = owed.reduce((sum, { due }) => sum + due, 0);
-  if (!stated || total !== payment.amount || owed.some(({ due }) => due === 0))
+  if (total !== payment.amount || owed.some(({ due }) => due === 0))
     return outcome("escalated", `${found} It is claimed for ${list}, which owe ${formatRupees(total)} together.`);
   for (const { ref, due } of owed) allocate(db, payment.id, ref, due);
   return outcome("proven", `${found} It pays ${list} in full.`, payment.id);
@@ -57,18 +77,25 @@ function judgePaid(db: Db, claim: OpenClaim): Outcome {
     return outcome("proven", found, payment.id);
   }
   if (used.length) return outcome("contradicted", `Reference ${claim.utr} already paid invoice ${used[0]!.invoice_ref}.`);
-  if (payer === null) return outcome("escalated", `${found} The bank's description does not name ${claim.buyer}.`, payment.id);
+  if (payer === null) {
+    const said = claim.amount !== null && claim.amount !== payment.amount ? ` The buyer said ${formatRupees(claim.amount)}.` : "";
+    return outcome("escalated", `${found}${said} The bank's description does not name ${claim.buyer}.`, payment.id);
+  }
+  const twin = usedTwin(db, payment, claim.buyer);
+  if (twin) return outcome("escalated", twinReason(found, twin), payment.id);
 
-  const refs = all<{ ref: string }>(
+  const claimed = all<{ ref: string; amount: number | null }>(
     db,
-    "SELECT DISTINCT invoice_ref AS ref FROM claims WHERE reply_id = ? AND type = 'paid' AND utr = ? ORDER BY ref",
+    "SELECT invoice_ref AS ref, amount FROM claims WHERE reply_id = ? AND type = 'paid' AND utr = ? ORDER BY ref",
     claim.reply_id, claim.utr,
-  ).map((row) => row.ref);
-  if (refs.length > 1) return judgeSharedTransfer(db, claim, payment, refs, found);
+  );
+  if (claimed.some((other) => other.ref !== ref)) return judgeSharedTransfer(db, claimed, payment, found);
 
   if (claim.amount !== null && claim.amount !== payment.amount)
     return outcome("contradicted", `${found} The buyer said ${formatRupees(claim.amount)}.`);
   const due = balance(db, ref);
+  // At a zero balance there is nothing to pay more than, so the reference is simply wrong.
+  if (payment.amount > due && (claim.amount !== null || due > 0)) return outcome("escalated", `${found} That is ${formatRupees(payment.amount - due)} more than the balance.`);
   if (claim.amount === null && payment.amount !== due) {
     const short = due - payment.amount;
     if (short > 0 && short <= due * TDS_LIMIT) {
@@ -77,7 +104,6 @@ function judgePaid(db: Db, claim: OpenClaim): Outcome {
     }
     return outcome("contradicted", `${found} The balance was ${formatRupees(due)}.`);
   }
-  if (payment.amount > due) return outcome("escalated", `${found} That is more than the balance.`);
   allocate(db, payment.id, ref, payment.amount);
   return outcome("proven", found, payment.id);
 }
@@ -116,6 +142,8 @@ function judgePromise(db: Db, claim: OpenClaim): Outcome {
   if (payment) {
     const found = `${amount} arrived on ${formatDay(payment.date)}: "${payment.description}".`;
     if (allocations(db, payment.id).length) return outcome("proven", found, payment.id);
+    const twin = usedTwin(db, payment, claim.buyer);
+    if (twin) return outcome("escalated", twinReason(found, twin), payment.id);
     if (fitsAnotherPromise(db, claim, payment)) return outcome("escalated", `${found} It also fits a promise on another invoice.`);
     if (payment.amount > balance(db, ref)) return outcome("escalated", `${found} That is more than the balance.`);
     allocate(db, payment.id, ref, payment.amount);

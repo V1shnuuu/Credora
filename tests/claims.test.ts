@@ -203,10 +203,10 @@ test("the agent loop records a checked claim", async () => {
   const db = fresh();
   const agent = scripted(
     call("list_invoices", {}),
-    call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
+    call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid INV-101, UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
     { stop_reason: "end_turn", content: [] },
   );
-  await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid, UTR7002", received: "2026-12-24", screenshot: null });
+  await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid INV-101, UTR7002", received: "2026-12-24", screenshot: null });
   assert.equal(verdict(db), "proven");
 });
 
@@ -403,7 +403,7 @@ test("a screenshot is only a claim, and the bank statement decides", async () =>
     const db = fresh();
     const read = { type: "paid", source: "screenshot", invoice_ref: "INV-101", quote: "Paid", utr, amount_text, date_text: null };
     const agent = scripted(call("list_invoices", {}), call("record_claim", read), { stop_reason: "end_turn", content: [] });
-    await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid, see screenshot", received: "2026-12-24", screenshot: PNG });
+    await handleReply(agent, () => db, { buyer: "Meenakshi Textiles", text: "Paid INV-101, see screenshot", received: "2026-12-24", screenshot: PNG });
     return { verdict: verdict(db), due: balance(db, "INV-101") };
   };
   assert.deepEqual(await send("UTR7002", "₹42,800"), { verdict: "proven", due: 0 });
@@ -507,4 +507,131 @@ test("practice runs on a copy and reports unchanged balances", async () => {
   const result = await practise(agent, "Harbor Hardware", read.quote);
   assert.equal(result.claims[0]!.word, "Contradicted");
   assert.deepEqual(result.balances, [{ ref: "INV-201", before: 6_000_000, after: 6_000_000 }]);
+});
+
+/** Plays a model that reports these claims about `text`, through the real loop, checks and ledger. */
+async function send(db: ReturnType<typeof fresh>, buyer: string, text: string, ...claims: object[]) {
+  const blank = { type: "paid", source: "text", invoice_ref: null, quote: text, utr: null, amount_text: null, date_text: null };
+  const agent = scripted(call("list_invoices", {}), ...claims.map((claim) => call("record_claim", { ...blank, ...claim })), { stop_reason: "end_turn", content: [] });
+  await handleReply(agent, () => db, { buyer, text, received: "2026-12-24", screenshot: null });
+  return all<Claim>(db, "SELECT * FROM claims ORDER BY id");
+}
+
+test("a quote cannot cut a reference or an amount short", async () => {
+  await assert.rejects(send(fresh(), "Meenakshi Textiles", "Paid INV-101, UTR70021", { invoice_ref: "INV-101", quote: "Paid INV-101, UTR7002", utr: "UTR7002" }), /quoted words/);
+  await assert.rejects(send(fresh(), "Meenakshi Textiles", "Paid 42,800 for INV-101", { invoice_ref: "INV-101", quote: "800 for INV-101", amount_text: "800" }), /quoted words/);
+  const [claim] = await send(fresh(), "Meenakshi Textiles", "Paid INV-101,UTR7002.Thanks", { invoice_ref: "INV-101", quote: "Paid INV-101,UTR7002.", utr: "UTR7002" });
+  assert.equal(claim!.verdict, "proven");
+});
+
+test("a payment method or a name is not a reference", async () => {
+  for (const [text, utr] of [["Paid 12,000 on INV-301 by IMPS", "IMPS"], ["Paid 12,000 on INV-301. Nilgiri Foods", "Nilgiri Foods"]] as const) {
+    const db = fresh();
+    const [claim] = await send(db, "Nilgiri Foods", text, { invoice_ref: "INV-301", utr, amount_text: "12,000" });
+    assert.deepEqual([claim!.verdict, claim!.utr, balance(db, "INV-301")], ["open", null, 2_735_000], text);
+  }
+  const [labelled] = await send(fresh(), "Harbor Hardware", "Paid INV-201, UTR 4471", { invoice_ref: "INV-201", utr: "UTR 4471" });
+  assert.equal(labelled!.utr, "4471");
+});
+
+test("digits of a date or an invoice number are not an amount", async () => {
+  await assert.rejects(send(fresh(), "Meenakshi Textiles", "Will pay INV-102 on 30 Dec", { type: "promise", invoice_ref: "INV-102", amount_text: "30", date_text: "30 Dec" }), /quoted words/);
+  await assert.rejects(send(fresh(), "Nilgiri Foods", "Sent on 22/12 for INV-301", { invoice_ref: "INV-301", amount_text: "22" }), /quoted words/);
+  await assert.rejects(send(fresh(), "Nilgiri Foods", "invoice 301 paid, UTR7003", { invoice_ref: "INV-301", utr: "UTR7003", amount_text: "301" }), /invoice number/);
+});
+
+test("an amount partly in words goes to the owner", async () => {
+  for (const [text, amount_text] of [["Sent 60 thousand for INV-201, UTR7005", "60"], ["Sent 60 thousand for INV-201", "60 thousand"], ["Sent 60k for INV-201", "60k"], ["Sent 60k for INV-201", "60"], ["Sent 60 k for INV-201", "60"]] as const) {
+    const [claim] = await send(fresh(), "Harbor Hardware", text, { invoice_ref: "INV-201", amount_text });
+    assert.deepEqual([claim!.type, claim!.verdict], ["other", "escalated"], `${text}: ${amount_text}`);
+  }
+});
+
+test("the Hindi 'k liye' after an amount is not a thousand", async () => {
+  const [claim] = await send(fresh(), "Harbor Hardware", "60,000 k liye INV-201 ka UTR7005 dekho", { invoice_ref: "INV-201", utr: "UTR7005", amount_text: "60,000" });
+  assert.equal(claim!.amount, 6_000_000);
+});
+
+test("an invoice the buyer never named is not guessed", async () => {
+  const db = fresh();
+  const [guess] = await send(db, "Meenakshi Textiles", "Already paid, UTR7002", { invoice_ref: "INV-101", utr: "UTR7002" });
+  assert.deepEqual([guess!.type, guess!.verdict, balance(db, "INV-101")], ["other", "escalated", 4_280_000]);
+  for (const text of ["inv101 paid, UTR7002", "Invoice 101 paid, UTR7002", "101 ka paisa bhej diya, UTR7002"]) {
+    const [named] = await send(fresh(), "Meenakshi Textiles", text, { invoice_ref: "INV-101", utr: "UTR7002" });
+    assert.equal(named!.verdict, "proven", text);
+  }
+  const [only] = await send(fresh(), "Nilgiri Foods", "We have already paid you.", { invoice_ref: "INV-301" });
+  assert.equal(only!.type, "paid");
+});
+
+test("'both paid' covers every invoice the buyer owes, but not a lone guess", async () => {
+  const db = fresh();
+  importStatement(db, "date,description,amount\n2026-12-24,UTR8000 Meenakshi Textiles,61300", PLAIN, "2026-12-24");
+  const [one, two] = ["INV-101", "INV-102"].map((invoice_ref) => ({ invoice_ref, utr: "UTR8000" }));
+  assert.deepEqual((await send(db, "Meenakshi Textiles", "Both paid, UTR8000", one!, two!)).map((claim) => claim.verdict), ["proven", "proven"]);
+  assert.equal((await send(fresh(), "Meenakshi Textiles", "Both paid, UTR8000", one!))[0]!.type, "other");
+});
+
+test("one transfer the bank words two ways cannot clear two invoices", () => {
+  const db = fresh();
+  addInvoice(db, { ref: "INV-202", buyer: "Harbor Hardware", total: "60000", credit: "0", due: "2026-12-20" });
+  record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR7005" });
+  record(db, "Harbor Hardware", { type: "promise", invoice_ref: "INV-202", date: "2027-01-05" });
+  importStatement(db, later, BANK, "2026-12-31");
+  importStatement(db, "date,description,amount\n2026-12-28,NEFT CR-UTR7005-HARBOR HARDWARE,60000", PLAIN, "2026-12-31");
+  assert.deepEqual([balance(db, "INV-201"), balance(db, "INV-202")], [0, 6_000_000]);
+  assert.match(all<Claim>(db, "SELECT * FROM claims")[1]!.reason, /may be the same transfer/);
+});
+
+test("two transfers of one amount on one day count twice when their references differ", () => {
+  const db = fresh();
+  addInvoice(db, { ref: "INV-202", buyer: "Harbor Hardware", total: "60000", credit: "0", due: "2026-12-20" });
+  importStatement(db, "date,description,amount\n2026-12-24,UTR8001 Harbor Hardware,60000\n2026-12-24,UTR8002 Harbor Hardware,60000", PLAIN, "2026-12-24");
+  assert.equal(record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR8001" }).verdict, "proven");
+  assert.equal(record(db, "Harbor Hardware", { invoice_ref: "INV-202", utr: "UTR8002" }).verdict, "proven");
+});
+
+test("one wrong amount stops a shared transfer for every invoice", () => {
+  for (const amounts of [[4_280_000, 1_000_000], [1_000_000, 1_850_000]]) {
+    const db = fresh();
+    importStatement(db, "date,description,amount\n2026-12-26,UTR8 Meenakshi Textiles,61300", PLAIN, "2026-12-26");
+    recordClaims(db, { buyer: "Meenakshi Textiles", text: "both", received: "2026-12-26", screenshot: null }, both(amounts));
+    assert.deepEqual(all<Claim>(db, "SELECT * FROM claims").map((claim) => claim.verdict), ["escalated", "escalated"]);
+    assert.equal(balance(db, "INV-101") + balance(db, "INV-102"), 6_130_000);
+  }
+});
+
+test("a buyer who paid more than the balance goes to the owner", () => {
+  const db = fresh();
+  importStatement(db, "date,description,amount\n2026-12-24,UTR8002 Harbor Hardware,65000", PLAIN, "2026-12-24");
+  const claim = record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR8002" });
+  assert.equal(claim.verdict, "escalated");
+  assert.match(claim.reason, /₹5,000 more than the balance/);
+});
+
+test("the owner sees a different stated amount even when the bank names nobody", () => {
+  const db = fresh();
+  importStatement(db, "date,description,amount\n2026-12-24,UTR8001 HARBR HDW,60000", PLAIN, "2026-12-24");
+  assert.match(record(db, "Harbor Hardware", { invoice_ref: "INV-201", utr: "UTR8001", amount: 4_000_000 }).reason, /buyer said ₹40,000/);
+});
+
+test("a known payment that comes back with another amount stops the whole import", () => {
+  const db = fresh();
+  record(db, "Nilgiri Foods", { invoice_ref: "INV-301", utr: "UTR7004" });
+  const state = () => JSON.stringify(["payments", "coverage", "claims", "messages", "allocations"].map((table) => all(db, `SELECT * FROM ${table}`)));
+  const before = state();
+  const changed = "Date,Description,Amount received\n2026-12-26,IMPS UTR7004 NILGIRI FOODS,27350\n2026-12-03,NEFT UTR7001 MEENAKSHI TEXTILES,9999";
+  assert.throws(() => importStatement(db, changed, BANK, "2026-12-31"), /^Error: Row 3: .*different amount/);
+  assert.equal(state(), before);
+  // Two cash deposits on one day share their words, so a second one is new and not a change.
+  const cash = "date,description,amount\n2026-12-26,CASH DEPOSIT,500";
+  importStatement(db, cash, PLAIN, "2026-12-26");
+  importStatement(db, cash + "\n2026-12-26,CASH DEPOSIT,700", PLAIN, "2026-12-26");
+  assert.equal(all(db, "SELECT * FROM payments").length, 5);
+});
+
+test("nothing is asked for once the invoice has no balance", () => {
+  const db = fresh();
+  record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
+  assert.match(claimDetail(db, record(db, "Meenakshi Textiles", { invoice_ref: "INV-101" }).id).settledBy, /no balance due/);
 });

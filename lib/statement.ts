@@ -8,7 +8,7 @@ import { settle } from "./settle.ts";
 /** The names of the bank's columns that hold the date, the description and the money received. */
 export type Columns = { date: string; description: string; amount: string };
 
-type Row = { date: string; amount: number; description: string; copy: number };
+type Row = { line: number; date: string; amount: number; description: string; copy: number };
 
 /** Errors name the row, never its contents, because a statement is private. */
 function readRows(csv: string, columns: Columns, through: string): Row[] {
@@ -44,10 +44,21 @@ function readRows(csv: string, columns: Columns, through: string): Row[] {
     const key = JSON.stringify([date, amount, description]);
     const copy = (seen.get(key) ?? 0) + 1;
     seen.set(key, copy);
-    rows.push({ date, amount, description, copy });
+    rows.push({ line, date, amount, description, copy });
   });
   if (!rows.length) throw new Error("The statement has no money received, so it cannot show what arrived. Check the columns you chose.");
   return rows;
+}
+
+/** Refuses a file in which a payment seen before comes back with the same day and words but another amount. */
+function refuseChanged(db: Db, rows: Row[]): void {
+  for (const { line, date, amount, description } of rows) {
+    const known = all<{ amount: number }>(db, "SELECT amount FROM payments WHERE date = ? AND description = ?", date, description);
+    if (known.some((before) => before.amount === amount)) continue;
+    // Cash deposits can share their words. A new one comes beside the old ones, while a changed payment replaces one.
+    const missing = known.some((before) => !rows.some((row) => row.date === date && row.description === description && row.amount === before.amount));
+    if (missing) throw new Error(`Row ${line}: this payment was imported before with a different amount. Nothing was imported.`);
+  }
 }
 
 /** Imports a bank statement that is complete up to `through`, then re-judges open claims. Rows seen before are left as they are. */
@@ -58,6 +69,7 @@ export function importStatement(db: Db, csv: string, columns: Columns, through: 
   const rows = readRows(csv, columns, through);
 
   transaction(db, () => {
+    refuseChanged(db, rows);
     const insert = db.prepare("INSERT INTO payments (date, amount, description, copy) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
     for (const { date, amount, description, copy } of rows) insert.run(date, amount, description, copy);
     db.prepare("INSERT INTO coverage (id, through) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET through = excluded.through").run(through);

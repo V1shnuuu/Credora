@@ -4,6 +4,7 @@ import { isDate, resolveDate } from "./dates.ts";
 import { all, balance, type ClaimType, type Db, type Invoice, type Source } from "./db.ts";
 import type { Screenshot } from "./image.ts";
 import { parseRupees } from "./money.ts";
+import { mentions } from "./payer.ts";
 
 export type Agent = { client: Anthropic; tracer: Tracer };
 export type Reply = { buyer: string; text: string; received: string; screenshot: Screenshot | null };
@@ -58,16 +59,47 @@ const TOOLS: Anthropic.Tool[] = [
   },
 ];
 
-/** True when `value` stands alone in `text`, so "800" is not found in "42,800" and "101" is not found in "INV-101". */
-function isWholeToken(text: string, value: string): boolean {
-  for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
-    const before = text.slice(0, at);
-    const after = text.slice(at + value.length);
-    const joinedBefore = /[\p{L}\p{N}]$/u.test(before) || (/^\d/.test(value) && /(\d[.,]|[\p{L}\p{N}]-)$/u.test(before));
-    if (!joinedBefore && !/^([\p{L}\p{N}]|[.,-]\d)/u.test(after)) return true;
+/** True when `value` stands alone in `text` inside the quote, so "800" is not found in "42,800", "101" is not found in "INV-101" and a quote cannot cut a value short. */
+function isQuoted(text: string, quote: string, value: string): boolean {
+  for (let start = text.indexOf(quote); start >= 0; start = text.indexOf(quote, start + 1)) {
+    for (let at = text.indexOf(value, start); at >= 0 && at + value.length <= start + quote.length; at = text.indexOf(value, at + 1)) {
+      const before = text.slice(0, at);
+      const after = text.slice(at + value.length);
+      const joinedBefore = /[\p{L}\p{N}]$/u.test(before) || (/^\d/.test(value) && /(\d[.,/]|[\p{L}\p{N}]-)$/u.test(before));
+      if (!joinedBefore && !/^([\p{L}\p{N}]|[.,/-]\d)/u.test(after)) return true;
+    }
   }
   return false;
 }
+
+const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
+const DATES = new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \\d{1,2})\\b`, "gi");
+
+/** The same text with every date blanked out, so the "30" of "30 Dec" is not read as money. */
+const withoutDates = (text: string) => text.replace(DATES, (date) => " ".repeat(date.length));
+
+/** True when the figure is only part of the amount, as in "60 thousand", "60k" or "1.5 lakh". */
+function isPartlyInWords(quote: string, amount: string): boolean {
+  const figure = /^[\d.,]+/.exec(amount.replace(/^(₹|rs\.?|inr)\s*/i, ""))?.[0];
+  return figure !== undefined && new RegExp(`(?<![\\d.,])${figure.replaceAll(".", "\\.")}(?:\\s?[kl]\\b(?! *li[ye]e?)|\\s*(?:thousand|hazaa?r|lakhs?|lacs?|crores?)\\b)`, "i").test(quote);
+}
+
+/** A bank reference is letters and digits with at least four digits, so "IMPS" or a buyer's name is not one. */
+const REFERENCE = /^(?=(?:\D*\d){4})[A-Za-z0-9]{4,35}$/;
+
+/** The number at the end of an invoice reference: "101" for INV-101. */
+const invoiceNumber = (ref: string) => /\d+$/.exec(ref)?.[0] ?? ref;
+
+/** True when the buyer's words name this invoice: in full, or by its number when that is long enough to mean only this one. */
+function names(text: string, ref: string, refs: string[]): boolean {
+  if (mentions(text, ref)) return true;
+  const number = invoiceNumber(ref);
+  if (refs.filter((other) => invoiceNumber(other) === number).length > 1) return false;
+  return number.length > 2 && new RegExp(`(?<![\\d.,])${number}(?![\\d]|[.,]\\d)`).test(text);
+}
+
+/** Leaves a claim to the owner, who sees the buyer's words and nothing the model worked out. */
+const forOwner = (quote: string): ExtractedClaim => ({ type: "other", source: "text", quote, invoice_ref: null, utr: null, amount: null, date: null });
 
 /**
  * Checks values the model read from an image. Code cannot see them there, so they are only checked for shape. That is
@@ -77,7 +109,7 @@ function checkScreenshotValues({ type, utr, amount_text, date_text }: ClaimInput
   if (!reply.screenshot) throw new Error("The model read a screenshot, but the reply has none.");
   if (type !== "paid" || date_text !== null) throw new Error("A screenshot can only support a payment claim.");
   if (utr === null && amount_text === null) throw new Error("Nothing was read from the screenshot.");
-  if (utr !== null && !/^[A-Za-z0-9]{6,35}$/.test(utr)) throw new Error(`Not a bank reference: "${utr}"`);
+  if (utr !== null && !REFERENCE.test(utr)) throw new Error(`Not a bank reference: "${utr}"`);
 }
 
 /** Turns what the model reported into a claim. Throws on anything that is not really in the reply. */
@@ -85,16 +117,22 @@ export function checkClaim(input: ClaimInput, reply: Reply, refs: string[]): Ext
   const { type, source, invoice_ref, quote, utr, amount_text, date_text } = input;
   if (!quote.trim() || !reply.text.includes(quote)) throw new Error(`Not in the reply: "${quote}"`);
   // Only the owner acts on "other", so it carries the buyer's words and nothing else.
-  if (type === "other") return { type, source: "text", quote, invoice_ref: null, utr: null, amount: null, date: null };
+  if (type === "other") return forOwner(quote);
 
   if (source === "screenshot") checkScreenshotValues(input, reply);
-  else for (const value of [utr, amount_text, date_text]) {
-    if (value !== null && (!value.trim() || !isWholeToken(quote, value))) throw new Error(`Not in the quoted words: "${value}"`);
+  else {
+    if (amount_text !== null && isPartlyInWords(quote, amount_text)) return forOwner(quote);
+    const inQuote = (value: string | null, text = reply.text, words = quote) => value === null || (value.trim() !== "" && isQuoted(text, words, value));
+    for (const value of [utr, date_text]) if (!inQuote(value)) throw new Error(`Not in the quoted words: "${value}"`);
+    if (!inQuote(amount_text, withoutDates(reply.text), withoutDates(quote))) throw new Error(`Not in the quoted words: "${amount_text}"`);
+    if (refs.some((ref) => invoiceNumber(ref) === amount_text)) throw new Error(`That is an invoice number, not an amount: "${amount_text}"`);
   }
   if (invoice_ref === null || !refs.includes(invoice_ref)) throw new Error(`Not an invoice of ${reply.buyer}: ${invoice_ref}`);
   const amount = amount_text === null ? null : parseRupees(amount_text);
   if (amount === 0 && type !== "wrong_amount") throw new Error("A payment cannot be zero.");
-  return { type, source, quote, invoice_ref, utr: utr && utr.toUpperCase(), amount, date: date_text === null ? null : resolveDate(date_text, reply.received) };
+  // The buyer may write "UTR 4471". Words that cannot be a reference count as none given, so the claim stays open.
+  const reference = utr?.replace(/^(utr|rrn|ref)[\s.:#-]+/i, "") ?? "";
+  return { type, source, quote, invoice_ref, utr: REFERENCE.test(reference) ? reference.toUpperCase() : null, amount, date: date_text === null ? null : resolveDate(date_text, reply.received) };
 }
 
 function describe({ buyer, received, text, screenshot }: Reply): Anthropic.ContentBlockParam[] {
@@ -103,13 +141,27 @@ function describe({ buyer, received, text, screenshot }: Reply): Anthropic.Conte
   return [{ type: "image", source: { type: "base64", media_type: screenshot.type, data: screenshot.data } }, words];
 }
 
+/** Sends a claim to the owner when the buyer has several invoices and never says which one is meant. "Both paid" does say, if every invoice still owed is claimed. */
+function withoutGuesses(claims: ExtractedClaim[], reply: Reply, invoices: { ref: string; due: number }[]): ExtractedClaim[] {
+  if (invoices.length === 1) return claims;
+  const refs = invoices.map(({ ref }) => ref);
+  const owed = invoices.filter(({ due }) => due > 0);
+  const saysAll = /\b(both|all|every|dono|sab|sabhi)\b/i.test(reply.text);
+  return claims.map((claim) => {
+    if (claim.invoice_ref === null || names(reply.text, claim.invoice_ref, refs)) return claim;
+    const coversAll = saysAll && owed.length > 1 && owed.every(({ ref }) => claims.some((other) => other.type === claim.type && other.invoice_ref === ref));
+    return coversAll ? claim : forOwner(claim.quote);
+  });
+}
+
 /** Runs the agent loop over one reply. Throws if any step is wrong, so nothing partial is recorded. */
 export async function extractClaims({ client, tracer }: Agent, db: Db, reply: Reply): Promise<ExtractedClaim[]> {
   if (!reply.text.trim()) throw new Error("The reply is empty.");
   if (!isDate(reply.received)) throw new Error("Give the date the reply was received.");
   const invoices = all<Invoice>(db, "SELECT * FROM invoices WHERE buyer = ? ORDER BY ref", reply.buyer);
   if (!invoices.length) throw new Error(`No invoices for buyer: ${reply.buyer}`);
-  const listed = JSON.stringify(invoices.map(({ ref, due }) => ({ ref, due, balance_rupees: balance(db, ref) / 100 })));
+  const owed = invoices.map(({ ref }) => balance(db, ref));
+  const listed = JSON.stringify(invoices.map(({ ref, due }, at) => ({ ref, due, balance_rupees: owed[at]! / 100 })));
 
   return tracer.startActiveSpan("read_reply", async (span) => {
     try {
@@ -136,7 +188,7 @@ export async function extractClaims({ client, tracer }: Agent, db: Db, reply: Re
         });
         if (response.stop_reason === "end_turn") {
           if (!claims.length) throw new Error("The model recorded no claim.");
-          return claims;
+          return withoutGuesses(claims, reply, invoices.map(({ ref }, at) => ({ ref, due: owed[at]! })));
         }
         if (response.stop_reason !== "tool_use") throw new Error(`The model stopped: ${response.stop_reason}`);
         const results: Anthropic.ToolResultBlockParam[] = [];

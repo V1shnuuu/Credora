@@ -159,7 +159,7 @@ function Start({ people }: { people: string[] }) {
     <main className="begin">
       <div className="heading">
         <h1>A buyer says they paid. Did they?</h1>
-        <p className="reason">Credora checks every reply against your bank statement, then drafts the answer.</p>
+        <p className="reason">Don’t trust the reply. Prove it. Credora checks every reply against your bank statement, then drafts the answer.</p>
         <Panel label="Check your first reply" title="Check a reply" icon="search"><ReplyForm buyers={people} today={today()} /></Panel>
         <p className="help">Try the one shown here, received 24 December 2026.</p>
       </div>
@@ -184,6 +184,8 @@ function Start({ people }: { people: string[] }) {
 export default async function Desk({ searchParams }: { searchParams: Promise<{ claim?: string; verdict?: string }> }) {
   const { claim, verdict } = await searchParams;
   const store = db();
+  // A link can outlive its claim, because resetting the demo starts the ledger again.
+  if (claim && !listClaims(store, undefined).some(({ id }) => String(id) === claim)) redirect("/");
   const counts = countVerdicts(store).filter(({ count }) => count > 0);
   const claims = listClaims(store, verdict);
   const { unproven, pending, through } = overview(store);
