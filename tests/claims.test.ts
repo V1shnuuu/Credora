@@ -732,3 +732,16 @@ test("a trace shows the whole run, from the reply to the drafted answer", async 
   await assert.rejects(handleReply({ ...scripted(call("list_invoices", {}), invented), tracer } as never, () => fresh(), twoClaims));
   assert.deepEqual(seen.map(({ name, failed }) => [name, failed]), [["handle_reply", true], ["read_reply", true], ["list_invoices", false], ["record_claim", true]]);
 });
+
+test("a small amount beside a slash date is read, and the date is not", async () => {
+  const text = "Paid 50 on 22/12 for INV-201";
+  assert.equal((await send(fresh(), "Harbor Hardware", text, { invoice_ref: "INV-201", amount_text: "50" }))[0]!.amount, 5_000);
+  await assert.rejects(send(fresh(), "Harbor Hardware", text, { invoice_ref: "INV-201", amount_text: "22" }), /quoted words/);
+});
+
+test("an amount after a month or between slashes is still read", async () => {
+  const [promise] = await send(fresh(), "Harbor Hardware", "Will pay INV-201 in January 20,000", { type: "promise", invoice_ref: "INV-201", amount_text: "20,000" });
+  assert.equal(promise!.amount, 2_000_000);
+  const [paid] = await send(fresh(), "Meenakshi Textiles", "INV-101/42,800/UTR7002", { invoice_ref: "INV-101", utr: "UTR7002", amount_text: "42,800" });
+  assert.equal(paid!.verdict, "proven");
+});

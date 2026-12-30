@@ -249,7 +249,7 @@ export function MatchForm({ claim, kind }: { claim: number; kind: "accept" | "un
   );
 }
 
-/** A reply that has no claims yet. The page looks again for a while, because the app finishes stopped replies when it starts. */
+/** A reply that has no claims yet, because it is being read, was stopped or could not be read. The page looks again for a while, because the app finishes stopped replies when it starts. */
 export function UnreadForm({ id, buyer, text }: { id: number; buyer: string; text: string }) {
   const router = useRouter();
   const { pending, error, onSubmit } = useAction(settleUnread, () => router.push("/"));
@@ -261,8 +261,8 @@ export function UnreadForm({ id, buyer, text }: { id: number; buyer: string; tex
   return (
     <form onSubmit={onSubmit}>
       <input type="hidden" name="reply" value={id} />
-      <p role="status">Still reading what {buyer} wrote: “{text}”</p>
-      <p className="help">It was saved before Claude read it, so stopping the app does not lose it.</p>
+      <p role="status">Not read yet, from {buyer}: “{text}”</p>
+      <p className="help">It is saved. Credora reads it when the app starts, or you can read it now.</p>
       {error && <Problem id={`unread-problem-${id}`}>{error}</Problem>}
       <div className="buttons">
         <button name="what" value="read" className="small" disabled={pending}>{pending ? "Reading…" : "Read it now"}</button>

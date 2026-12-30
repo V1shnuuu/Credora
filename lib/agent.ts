@@ -81,17 +81,17 @@ function isQuoted(text: string, quote: string, value: string): boolean {
     for (let at = text.indexOf(value, start); at >= 0 && at + value.length <= start + quote.length; at = text.indexOf(value, at + 1)) {
       const before = text.slice(0, at);
       const after = text.slice(at + value.length);
-      const joinedBefore = /[\p{L}\p{N}]$/u.test(before) || (/^\d/.test(value) && /(\d[.,/]|[\p{L}\p{N}]-)$/u.test(before));
-      if (!joinedBefore && !/^([\p{L}\p{N}]|[.,/-]\d)/u.test(after)) return true;
+      const joinedBefore = /[\p{L}\p{N}]$/u.test(before) || (/^\d/.test(value) && /(\d[.,]|[\p{L}\p{N}]-)$/u.test(before));
+      if (!joinedBefore && !/^([\p{L}\p{N}]|[.,-]\d)/u.test(after)) return true;
     }
   }
   return false;
 }
 
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
-const DATES = new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \\d{1,2})\\b`, "gi");
+const DATES = new RegExp(`\\b(?:\\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \\d{1,2}(?![.,]?\\d)|\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?(?![.,]?\\d))\\b`, "gi");
 
-/** The same text with every date blanked out, so the "30" of "30 Dec" is not read as money. */
+/** The same text with every date blanked out, so the "30" of "30 Dec" or "30/12" is not read as money. */
 const withoutDates = (text: string) => text.replace(DATES, (date) => " ".repeat(date.length));
 
 /** True when the figure is only part of the amount, as in "60 thousand", "60k" or "1.5 lakh". */

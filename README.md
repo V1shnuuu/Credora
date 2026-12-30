@@ -95,7 +95,17 @@ Stop the app while Claude is reading a reply, start it again, and the job is sti
 2. Its claims, payments and drafts are saved together at the end, or not at all.
 3. When the server starts, it reads every reply that has no claims from the start. Nothing else was saved, so no payment can be counted twice.
 
-To try it: send a reply, press Ctrl+C in the terminal before the verdict appears, and run `npm start` again. The desk shows the reply being read and then its verdict, without a click.
+Ctrl+C is gentle: the app finishes the reply it is reading and then exits. To cut it off halfway, send a reply and, before the verdict appears, run this in a second terminal:
+
+```powershell
+Stop-Process -Force -Id (Get-NetTCPConnection -LocalPort 3000 -State Listen).OwningProcess
+```
+
+```bash
+kill -9 $(lsof -ti tcp:3000 -sTCP:LISTEN)
+```
+
+Run `npm start` again and open the desk. It shows the reply as not read yet, and then its verdict without a click.
 
 ## Life of a claim
 
@@ -266,6 +276,7 @@ TypeScript, Next.js, SQLite (libSQL, hosted on Turso), Claude API (`claude-opus-
 - A stopped reply is finished when the server next starts. This is tested with `npm start` on one computer, not on Vercel. **Read it now** on the desk does the same by hand.
 - A promise with no figure means the balance on the day it is recorded. If an earlier part payment is recorded later, a buyer who then pays the rest on time is still marked as breaking the promise.
 - A backdated reply is judged against today's balance, not the balance on that day.
+- After a part payment is matched, a repeat of the same reference without an amount counts as proven for that part, even if the reply says the whole invoice is paid. The balance shown stays correct.
 - Settled verdicts are history and are not reopened by later statements.
 - Promise dates are read in English only.
 - Invoices are added one at a time and cannot be deleted.

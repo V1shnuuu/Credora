@@ -199,7 +199,7 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
       <Header store={store} here="/" />
       <Slide><div className="desk">
         {claims.length + counts.length + unread.length > 0 && <nav className="queue" aria-label="Claims">
-          <h2>{unread.length > 0 ? `Reading ${unread.length === 1 ? "1 reply" : `${unread.length} replies`}` : pending === 0 ? "Nothing needs you" : pending === 1 ? "1 reply to settle" : `${pending} replies to settle`}</h2>
+          <h2>{unread.length > 0 ? `${unread.length === 1 ? "1 reply" : `${unread.length} replies`} not read yet` : pending === 0 ? "Nothing needs you" : pending === 1 ? "1 reply to settle" : `${pending} replies to settle`}</h2>
           {unread.map((reply) => <UnreadForm key={reply.id} {...reply} />)}
           {counts.length > 1 && (
             <p className="filters">
