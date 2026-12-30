@@ -251,3 +251,25 @@ test("people who ask for less motion see the result at once", async ({ page }) =
   expect(await moving(page)).toEqual([]);
   expect(await page.locator(".figure").textContent()).toBe("₹60,000");
 });
+
+test("a reply that was stopped halfway is shown and can be read again or removed", async ({ page }) => {
+  const leave = (text: string) =>
+    execFileSync("node", ["-e", "const D = require('libsql'); const db = new D('browser-test.db'); db.prepare('INSERT INTO replies (buyer, text, received) VALUES (?, ?, ?)').run('Harbor Hardware', process.argv[1], '2026-12-24'); db.close()", text]);
+  leave("INV-201 is paid, UTR7005");
+  await page.goto("/");
+  await expect(page.getByRole("status")).toContainText("INV-201 is paid, UTR7005");
+  await page.getByRole("button", { name: "Read it now" }).click();
+  await expect(stamp(page)).toHaveText("Open");
+  await expect(page.getByRole("status")).toHaveCount(0);
+  leave("INV-201 went out");
+  await page.reload();
+  await expect(page.getByRole("status")).toContainText("INV-201 went out");
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.locator(".queue li")).toHaveCount(1);
+});
+
+test("a link to a claim that is gone opens the desk", async ({ page }) => {
+  await page.goto("/?claim=999");
+  await expect(page.getByRole("heading", { name: "A buyer says they paid. Did they?" })).toBeVisible();
+});

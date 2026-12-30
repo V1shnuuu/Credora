@@ -6,10 +6,10 @@ import { buyers, type Db, type Message, type Step } from "../lib/db.ts";
 import type { Entry } from "../lib/passbook.ts";
 import { formatRupees } from "../lib/money.ts";
 import { db } from "../lib/server.ts";
-import { claimDetail, countVerdicts, listClaims, overview } from "../lib/view.ts";
+import { claimDetail, countVerdicts, listClaims, overview, unreadReplies } from "../lib/view.ts";
 import { claimTitle, nothingFound, verdictWord } from "../lib/words.ts";
 import { Amount } from "./amount.tsx";
-import { DecideForm, MatchForm, Panel, ReplyForm } from "./forms.tsx";
+import { DecideForm, MatchForm, Panel, ReplyForm, UnreadForm } from "./forms.tsx";
 import { Header } from "./header.tsx";
 import { Avatar, Icon, type Picture } from "./icons.tsx";
 import { Pair } from "./pair.tsx";
@@ -188,6 +188,7 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
   if (claim && !listClaims(store, undefined).some(({ id }) => String(id) === claim)) redirect("/");
   const counts = countVerdicts(store).filter(({ count }) => count > 0);
   const claims = listClaims(store, verdict);
+  const unread = unreadReplies(store);
   const { unproven, pending, through } = overview(store);
   const filter = verdict ? `verdict=${verdict}&` : "";
   // The selection always lives in the URL, so a new claim never replaces the one being read.
@@ -197,8 +198,9 @@ export default async function Desk({ searchParams }: { searchParams: Promise<{ c
     <>
       <Header store={store} here="/" />
       <Slide><div className="desk">
-        {claims.length + counts.length > 0 && <nav className="queue" aria-label="Claims">
-          <h2>{pending === 0 ? "Nothing needs you" : pending === 1 ? "1 reply to settle" : `${pending} replies to settle`}</h2>
+        {claims.length + counts.length + unread.length > 0 && <nav className="queue" aria-label="Claims">
+          <h2>{unread.length > 0 ? `Reading ${unread.length === 1 ? "1 reply" : `${unread.length} replies`}` : pending === 0 ? "Nothing needs you" : pending === 1 ? "1 reply to settle" : `${pending} replies to settle`}</h2>
+          {unread.map((reply) => <UnreadForm key={reply.id} {...reply} />)}
           {counts.length > 1 && (
             <p className="filters">
               <Link href="/" aria-current={verdict ? undefined : "true"}>All</Link>

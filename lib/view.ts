@@ -51,6 +51,11 @@ export function buyerRecord(db: Db, buyer: string) {
   );
 }
 
+/** Replies that were saved but have no claims yet: Claude is reading them, or was stopped while it did. */
+export function unreadReplies(db: Db): { id: number; buyer: string; text: string }[] {
+  return all(db, "SELECT id, buyer, text FROM replies WHERE NOT EXISTS (SELECT 1 FROM claims WHERE reply_id = replies.id) ORDER BY id");
+}
+
 /** The figures beside the list of claims. */
 export function overview(db: Db) {
   const saidPaid = all<{ ref: string }>(db, "SELECT DISTINCT invoice_ref AS ref FROM claims WHERE type = 'paid' AND verdict = 'open'");

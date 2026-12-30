@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { parseCsv } from "../lib/csv.ts";
 import { formatRupees } from "../lib/money.ts";
 import type { Practice } from "../lib/practice.ts";
 import { Icon, type Picture } from "./icons.tsx";
 import { Pair } from "./pair.tsx";
-import { accept, addReply, addStatement, changeInvoice, createInvoice, decide, tryToFool, undo, type Result } from "./actions.ts";
+import { accept, addReply, addStatement, changeInvoice, createInvoice, decide, settleUnread, tryToFool, undo, type Result } from "./actions.ts";
 
 /** Submits without resetting the form, so nothing typed is lost when an action fails. */
 function useAction(action: (form: FormData) => Promise<Result>, onSuccess: (form: HTMLFormElement) => void) {
@@ -245,6 +245,29 @@ export function MatchForm({ claim, kind }: { claim: number; kind: "accept" | "un
       <input type="hidden" name="claim" value={claim} />
       {error && <Problem id="match-problem">{error}</Problem>}
       <button className="small" disabled={pending}><Icon name={kind === "accept" ? "proven" : "undo"} />{kind === "accept" ? "Accept this payment" : "Undo match"}</button>
+    </form>
+  );
+}
+
+/** A reply that has no claims yet. The page looks again for a while, because the app finishes stopped replies when it starts. */
+export function UnreadForm({ id, buyer, text }: { id: number; buyer: string; text: string }) {
+  const router = useRouter();
+  const { pending, error, onSubmit } = useAction(settleUnread, () => router.push("/"));
+  useEffect(() => {
+    let looks = 0;
+    const timer = setInterval(() => (++looks > 30 ? clearInterval(timer) : router.refresh()), 2000);
+    return () => clearInterval(timer);
+  }, [router]);
+  return (
+    <form onSubmit={onSubmit}>
+      <input type="hidden" name="reply" value={id} />
+      <p role="status">Still reading what {buyer} wrote: “{text}”</p>
+      <p className="help">It was saved before Claude read it, so stopping the app does not lose it.</p>
+      {error && <Problem id={`unread-problem-${id}`}>{error}</Problem>}
+      <div className="buttons">
+        <button name="what" value="read" className="small" disabled={pending}>{pending ? "Reading…" : "Read it now"}</button>
+        <button name="what" value="remove" className="small" disabled={pending}>Remove</button>
+      </div>
     </form>
   );
 }

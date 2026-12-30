@@ -1,32 +1,36 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import type Anthropic from "@anthropic-ai/sdk";
 import { trace } from "@opentelemetry/api";
 import { checkClaim, type ExtractedClaim } from "../lib/agent.ts";
-import { all, balance, openDb, type Claim, type Message } from "../lib/db.ts";
+import { all, balance, openDb, type Claim, type Db, type Message } from "../lib/db.ts";
 import { resolveDate } from "../lib/dates.ts";
 import { readScreenshot } from "../lib/image.ts";
 import { decideMessage } from "../lib/messages.ts";
 import { parseRupees } from "../lib/money.ts";
-import { handleReply, recordClaims } from "../lib/reply.ts";
+import { finishUnread, handleReply, readAgain, recordClaims, removeUnread } from "../lib/reply.ts";
 import { history } from "../lib/history.ts";
 import { addInvoice, editInvoice } from "../lib/invoice.ts";
 import { acceptPayment, undoMatch } from "../lib/settle.ts";
 import { seed } from "../lib/seed.ts";
 import { importStatement } from "../lib/statement.ts";
 import { practise } from "../lib/practice.ts";
-import { buyerRecord, claimDetail } from "../lib/view.ts";
+import { buyerRecord, claimDetail, unreadReplies } from "../lib/view.ts";
 
 const later = readFileSync("data/statement-2.csv", "utf8");
 const BANK = { date: "Date", description: "Description", amount: "Amount received" };
 const PLAIN = { date: "date", description: "description", amount: "amount" };
 
+const opened: Db[] = [];
 function fresh() {
   const db = openDb(":memory:");
+  opened.push(db);
   seed(db);
   return db;
 }
+// The database library can crash Node as it exits when connections were left open.
+after(() => opened.forEach((db) => db.close()));
 
 let replies = 0;
 function record(db: ReturnType<typeof fresh>, buyer: string, claim: Partial<ExtractedClaim>) {
@@ -634,4 +638,75 @@ test("nothing is asked for once the invoice has no balance", () => {
   const db = fresh();
   record(db, "Meenakshi Textiles", { invoice_ref: "INV-101", utr: "UTR7002" });
   assert.match(claimDetail(db, record(db, "Meenakshi Textiles", { invoice_ref: "INV-101" }).id).settledBy, /no balance due/);
+});
+
+/** An app that is stopped while Claude is still reading: the call never comes back. */
+const stopped = (...turns: Parameters<typeof scripted>) => {
+  const agent = scripted(...turns);
+  const create = agent.client.messages.create as unknown as () => Promise<unknown>;
+  let left = turns.length;
+  return { ...agent, client: { messages: { create: () => (left-- > 0 ? create() : new Promise(() => {})) } } as unknown as Anthropic };
+};
+const twoClaims = { buyer: "Meenakshi Textiles", text: "Paid INV-101 with UTR7002. INV-102 will go on 29 Dec.", received: "2026-12-24", screenshot: null };
+const readsBoth = () => scripted(
+  call("list_invoices", {}),
+  call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid INV-101 with UTR7002", utr: "UTR7002", amount_text: null, date_text: null }),
+  call("record_claim", { type: "promise", source: "text", invoice_ref: "INV-102", quote: "INV-102 will go on 29 Dec", utr: null, amount_text: null, date_text: "29 Dec" }),
+  { stop_reason: "end_turn", content: [] },
+);
+const firstClaimOnly = () => stopped(call("list_invoices", {}), call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "Paid INV-101 with UTR7002", utr: "UTR7002", amount_text: null, date_text: null }));
+const pause = () => new Promise((done) => setTimeout(done, 20));
+
+test("a reply that was stopped halfway is finished after a restart, once", async () => {
+  const db = fresh();
+  void handleReply(firstClaimOnly(), () => db, twoClaims);
+  await pause();
+  assert.deepEqual([unreadReplies(db).length, all(db, "SELECT * FROM claims").length, balance(db, "INV-101")], [1, 0, 4_280_000]);
+  await finishUnread(readsBoth(), () => db);
+  assert.deepEqual(all<Claim>(db, "SELECT * FROM claims").map((claim) => claim.verdict), ["proven", "open"]);
+  assert.deepEqual([unreadReplies(db).length, all(db, "SELECT * FROM replies").length, all(db, "SELECT * FROM allocations").length], [0, 1, 1]);
+  await finishUnread(scripted(), () => db); // Nothing is left, so Claude is not called.
+});
+
+test("typing a stopped reply again finishes it instead of adding a second one", async () => {
+  const db = fresh();
+  void handleReply(firstClaimOnly(), () => db, twoClaims);
+  await pause();
+  await handleReply(readsBoth(), () => db, twoClaims);
+  assert.deepEqual([all(db, "SELECT * FROM replies").length, all(db, "SELECT * FROM claims").length], [1, 2]);
+});
+
+test("two readings of one reply record it once", async () => {
+  const db = fresh();
+  void handleReply(firstClaimOnly(), () => db, twoClaims);
+  await pause();
+  await Promise.all([finishUnread(readsBoth(), () => db), finishUnread(readsBoth(), () => db)]);
+  assert.deepEqual([all(db, "SELECT * FROM claims").length, all(db, "SELECT * FROM allocations").length], [2, 1]);
+});
+
+test("a reply that cannot be read after a restart is kept, and one bad reply does not hold up the next", async () => {
+  const db = fresh();
+  const complaint = { buyer: "Nilgiri Foods", text: "Your driver was rude.", received: "2026-12-24", screenshot: null };
+  for (const reply of [twoClaims, complaint]) void handleReply(stopped(), () => db, reply);
+  await pause();
+  const invented = call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "never written", utr: null, amount_text: null, date_text: null });
+  const other = call("record_claim", { type: "other", source: "text", invoice_ref: null, quote: complaint.text, utr: null, amount_text: null, date_text: null });
+  const failures = await finishUnread(scripted(call("list_invoices", {}), invented, call("list_invoices", {}), other, { stop_reason: "end_turn", content: [] }), () => db);
+  assert.match(failures[0]!, /Not in the reply/);
+  assert.deepEqual(unreadReplies(db).map(({ text }) => text), [twoClaims.text]);
+  assert.equal(all(db, "SELECT * FROM claims").length, 1);
+
+  const { id } = unreadReplies(db)[0]!;
+  await assert.rejects(readAgain(scripted(call("list_invoices", {}), invented), () => db, id), /Not in the reply/);
+  await readAgain(readsBoth(), () => db, id);
+  assert.equal(all(db, "SELECT * FROM claims").length, 3);
+  assert.throws(() => removeUnread(db, id), /already been read/);
+});
+
+test("an unread reply can be removed", async () => {
+  const db = fresh();
+  void handleReply(stopped(), () => db, twoClaims);
+  await pause();
+  removeUnread(db, unreadReplies(db)[0]!.id);
+  assert.equal(all(db, "SELECT * FROM replies").length, 0);
 });

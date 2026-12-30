@@ -5,7 +5,7 @@ import { after } from "next/server";
 import { decideMessage } from "../lib/messages.ts";
 import { readScreenshot } from "../lib/image.ts";
 import { addInvoice, editInvoice, type NewInvoice } from "../lib/invoice.ts";
-import { handleReply } from "../lib/reply.ts";
+import { handleReply, readAgain, removeUnread } from "../lib/reply.ts";
 import { practise, type Practice } from "../lib/practice.ts";
 import { agent, db } from "../lib/server.ts";
 import { acceptPayment, undoMatch } from "../lib/settle.ts";
@@ -40,6 +40,17 @@ export async function addReply(form: FormData): Promise<Result> {
     // Vercel can pause the app once it has answered, so the traces are sent before that.
     after(() => traced.provider.forceFlush());
     return handleReply(traced, db, { buyer: field(form, "buyer"), text: field(form, "text"), received: field(form, "received"), screenshot });
+  });
+}
+
+/** Reads a reply that was stopped halfway, or removes it. */
+export async function settleUnread(form: FormData): Promise<Result> {
+  return attempt(async () => {
+    const id = Number(field(form, "reply"));
+    if (field(form, "what") === "remove") return removeUnread(db(), id);
+    const traced = agent();
+    after(() => traced.provider.forceFlush());
+    return readAgain(traced, db, id);
   });
 }
 
