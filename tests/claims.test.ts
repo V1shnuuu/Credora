@@ -710,3 +710,25 @@ test("an unread reply can be removed", async () => {
   removeUnread(db, unreadReplies(db)[0]!.id);
   assert.equal(all(db, "SELECT * FROM replies").length, 0);
 });
+
+test("a trace shows the whole run, from the reply to the drafted answer", async () => {
+  const seen: { name: string; depth: number; set: Record<string, unknown>; failed: boolean }[] = [];
+  let depth = 0;
+  const tracer = {
+    startActiveSpan: async (name: string, work: (span: object) => Promise<unknown>) => {
+      const step = { name, depth: depth++, set: {} as Record<string, unknown>, failed: false };
+      seen.push(step);
+      const span = { setAttribute: (key: string, value: unknown) => (step.set[key] = value), setAttributes: (all: object) => Object.assign(step.set, all), recordException: () => (step.failed = true), setStatus() {}, end: () => depth-- };
+      return work(span);
+    },
+  };
+  const db = fresh();
+  await handleReply({ ...readsBoth(), tracer } as never, () => db, twoClaims);
+  assert.deepEqual(seen.map(({ name, depth }) => `${depth} ${name}`), ["0 handle_reply", "1 read_reply", "2 list_invoices", "2 record_claim", "2 record_claim", "1 settle_and_draft"]);
+  assert.match(String(seen.at(-1)!.set["output.value"]), /"verdict":"proven".*balance is now ₹0/);
+
+  seen.length = 0;
+  const invented = call("record_claim", { type: "paid", source: "text", invoice_ref: "INV-101", quote: "never written", utr: null, amount_text: null, date_text: null });
+  await assert.rejects(handleReply({ ...scripted(call("list_invoices", {}), invented), tracer } as never, () => fresh(), twoClaims));
+  assert.deepEqual(seen.map(({ name, failed }) => [name, failed]), [["handle_reply", true], ["read_reply", true], ["list_invoices", false], ["record_claim", true]]);
+});

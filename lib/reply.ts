@@ -1,5 +1,5 @@
-import { extractClaims, type Agent, type ExtractedClaim, type Reply } from "./agent.ts";
-import { all, balance, one, transaction, type Db, type Verdict } from "./db.ts";
+import { extractClaims, inSpan, type Agent, type ExtractedClaim, type Reply } from "./agent.ts";
+import { all, balance, one, transaction, type Claim, type Db, type Message, type Verdict } from "./db.ts";
 import { addStep } from "./history.ts";
 import type { Screenshot } from "./image.ts";
 import { draftMessages } from "./messages.ts";
@@ -40,6 +40,20 @@ export function recordClaims(db: Db, reply: Reply, claims: ExtractedClaim[]): vo
   });
 }
 
+/** Records the claims and shows in the trace what became of each: its verdict, the reason and the drafted reply. */
+export function settleClaims({ tracer }: Pick<Agent, "tracer">, db: Db, reply: Reply, claims: ExtractedClaim[]): Promise<void> {
+  return inSpan(tracer, "settle_and_draft", "CHAIN", JSON.stringify(claims), (span) => {
+    recordClaims(db, reply, claims);
+    const settled = all<Pick<Claim, "type" | "invoice_ref" | "verdict" | "reason"> & { draft: Message["body"] }>(
+      db,
+      `SELECT type, invoice_ref, claims.verdict, reason, (SELECT body FROM messages WHERE claim_id = claims.id ORDER BY id DESC LIMIT 1) AS draft
+        FROM claims WHERE reply_id = (SELECT MAX(id) FROM replies WHERE buyer = ? AND text = ? AND received = ?) ORDER BY id`,
+      reply.buyer, reply.text, reply.received,
+    );
+    span.setAttribute("output.value", JSON.stringify(settled));
+  });
+}
+
 /** Reads a new reply. If the app stops before the end, the saved reply is finished later. If the reading itself fails, nothing is kept. */
 export async function handleReply(agent: Agent, open: () => Db, reply: Reply): Promise<void> {
   const store = open();
@@ -48,9 +62,11 @@ export async function handleReply(agent: Agent, open: () => Db, reply: Reply): P
     id = keepReply(store, reply);
   });
   try {
-    const claims = await extractClaims(agent, store, reply);
-    // A new connection, because a hosted database drops one that is idle while Claude works.
-    recordClaims(open(), reply, claims);
+    await inSpan(agent.tracer, "handle_reply", "CHAIN", reply.text, async () => {
+      const claims = await extractClaims(agent, store, reply);
+      // A new connection, because a hosted database drops one that is idle while Claude works.
+      await settleClaims(agent, open(), reply, claims);
+    });
   } catch (error) {
     open().prepare(`DELETE FROM replies WHERE id = ? AND ${UNREAD}`).run(id);
     throw error;
@@ -67,10 +83,12 @@ export async function readAgain(agent: Agent, open: () => Db, id: number): Promi
   if (!saved) return;
   const { buyer, text, received, screenshot_type: type, screenshot_data: data } = saved;
   const reply: Reply = { buyer, text, received, screenshot: type && data ? { type, data } : null };
-  const claims = await extractClaims(agent, store, reply);
-  // Someone else may have finished or removed it in the meantime.
-  const later = open();
-  if (find(later)) recordClaims(later, reply, claims);
+  await inSpan(agent.tracer, "finish_stopped_reply", "CHAIN", text, async () => {
+    const claims = await extractClaims(agent, store, reply);
+    // Someone else may have finished or removed it in the meantime.
+    const later = open();
+    if (find(later)) await settleClaims(agent, later, reply, claims);
+  });
 }
 
 /** Finishes every reply that was stopped halfway. Returns what went wrong, because one bad reply must not hold up the next. */

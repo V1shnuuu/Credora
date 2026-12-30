@@ -8,7 +8,8 @@ export async function register(): Promise<void> {
     if (!unreadReplies(db()).length) return;
     const traced = agent();
     for (const failure of await finishUnread(traced, db)) console.error(failure);
-    await traced.provider.forceFlush();
+    // A failed upload has already been printed by then.
+    await traced.provider.forceFlush().catch(() => {});
   };
   // Not awaited, so the pages open at once. An empty database or a missing key must not stop the server either.
   finish().catch((error) => console.error("Could not finish the unread replies:", error instanceof Error ? error.message : error));

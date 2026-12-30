@@ -1,15 +1,17 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import { Evaluator } from "@future-agi/ai-evaluation";
-import { extractClaims, type Agent, type ExtractedClaim } from "../lib/agent.ts";
-import { all, openDb, type Claim } from "../lib/db.ts";
-import { recordClaims } from "../lib/reply.ts";
+import { extractClaims, inSpan, type Agent, type ExtractedClaim } from "../lib/agent.ts";
+import { all, openDb, type Claim, type Db } from "../lib/db.ts";
+import { settleClaims } from "../lib/reply.ts";
 import { seed } from "../lib/seed.ts";
 import { tracedAgent } from "../lib/tracing.ts";
 
 type Case = { name: string; buyer: string; text: string; expect: { type: string; invoice: string | null; verdict: string }[] };
 type Fields = { type: string; invoice: string; utr: string | null; rupees: number | null; date: string | null };
-type Result = { verdicts: boolean; fields: boolean; groundedness: string | null; notes: string[] };
+/** `why` is the evaluator's own explanation. Notes are failures. */
+type Result = { verdicts: boolean; fields: boolean; groundedness: string | null; why: string; notes: string[] };
 
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const cases: Case[] = read("data/replies.json");
@@ -32,33 +34,44 @@ const compareFields = (test: Case, claims: ExtractedClaim[], notes: string[]) =>
     notes,
   );
 
-async function judge(evaluator: Evaluator, claims: ExtractedClaim[], text: string): Promise<string> {
+async function judge(evaluator: Evaluator, claims: ExtractedClaim[], text: string): Promise<{ output: string; why: string }> {
   const scored = await evaluator.evaluate("groundedness", { response: JSON.stringify(claims), context: text }, { modelName: "turing_flash" });
-  const output = scored.eval_results[0]?.output;
-  if (output === undefined || output === null) throw new Error("the evaluator returned no output");
-  return String(output);
+  const { output, reason } = scored.eval_results[0] ?? {};
+  if (output === undefined || output === null) throw new Error(`the evaluator returned no output${reason ? `. ${reason}` : ""}`);
+  return { output: String(output), why: String(reason ?? "") };
 }
+
+/** Errors that every other case would meet too: a bad key, no access, no credit or a wrong request. An overload or a lost connection is not one. */
+const stopsTheRun = (error: unknown) => error instanceof Anthropic.APIError && [400, 401, 402, 403, 404].includes(error.status ?? 0);
 
 /** A failure in one stage is noted and never changes the result of another stage. */
 async function run(agent: Agent, evaluator: Evaluator, test: Case): Promise<Result> {
-  const result: Result = { verdicts: false, fields: false, groundedness: null, notes: [] };
+  const result: Result = { verdicts: false, fields: false, groundedness: null, why: "", notes: [] };
   const db = openDb(":memory:");
   seed(db);
+  try {
+    await inSpan(agent.tracer, `eval: ${test.name}`, "CHAIN", test.text, () => runStages(agent, evaluator, test, db, result));
+  } finally {
+    db.close();
+  }
+  return result;
+}
+
+async function runStages(agent: Agent, evaluator: Evaluator, test: Case, db: Db, result: Result): Promise<void> {
   const reply = { buyer: test.buyer, text: test.text, received: "2026-12-24", screenshot: null };
 
   let claims: ExtractedClaim[];
   try {
     claims = await extractClaims(agent, db, reply);
   } catch (error) {
-    // An API error (bad key, no credit, wrong request) would fail all 30 cases, so it stops the run.
-    if (error instanceof Anthropic.APIError) throw error;
+    if (stopsTheRun(error)) throw error;
     result.notes.push(`extraction failed: ${message(error)}`);
-    return result;
+    return;
   }
   result.fields = compareFields(test, claims, result.notes);
 
   try {
-    recordClaims(db, reply, claims);
+    await settleClaims(agent, db, reply, claims);
     const stored = all<Claim>(db, "SELECT * FROM claims");
     result.verdicts = compare("verdicts", list(test.expect.map((c) => [c.type, c.invoice, c.verdict])), list(stored.map((c) => [c.type, c.invoice_ref, c.verdict])), result.notes);
   } catch (error) {
@@ -66,11 +79,22 @@ async function run(agent: Agent, evaluator: Evaluator, test: Case): Promise<Resu
   }
 
   try {
-    result.groundedness = await judge(evaluator, claims, test.text);
+    const { output, why } = await judge(evaluator, claims, test.text);
+    result.groundedness = output;
+    result.why = why;
   } catch (error) {
     result.notes.push(`groundedness unavailable: ${message(error)}`);
   }
-  return result;
+}
+
+/** Which code was measured, so two runs can be compared. A downloaded copy has no commit. */
+function version(): string {
+  const git = (...words: string[]) => execFileSync("git", words, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  try {
+    return `Commit ${git("rev-parse", "--short", "HEAD")}${git("status", "--porcelain", "--untracked-files=no") ? " with uncommitted changes" : ""}`;
+  } catch {
+    return "Commit unknown";
+  }
 }
 
 // The Future AGI package warns with whole request objects, which contain both keys. Print only the text.
@@ -79,19 +103,36 @@ console.warn = (...parts: unknown[]) => console.log("warning:", ...parts.filter(
 const agent = tracedAgent();
 const evaluator = new Evaluator();
 const results: Result[] = [];
+let stopped: string | null = null;
+console.log(`${version()}, ${new Date().toISOString()}\n`);
 try {
   for (const test of cases) {
-    const result = await run(agent, evaluator, test);
+    let result: Result;
+    try {
+      result = await run(agent, evaluator, test);
+    } catch (error) {
+      stopped = `Stopped at "${test.name}", because Claude refused the request: ${message(error)}`;
+      break;
+    }
     results.push(result);
     console.log(`${result.verdicts && result.fields ? "PASS" : "FAIL"}  ${test.name}  groundedness=${result.groundedness ?? "unavailable"}`);
     for (const note of result.notes) console.log(`      ${note}`);
+    if (result.why) console.log(`      groundedness says: ${result.why}`);
+    // Claude's answers cost money, so they are not bought when nothing scores them.
+    if (results.some((r) => r.notes.some((note) => note.startsWith("groundedness unavailable"))) && results.every((r) => r.groundedness === null)) {
+      stopped = "Stopped, because Future AGI has not scored a single reply. Check FI_API_KEY and FI_SECRET_KEY.";
+      break;
+    }
   }
 } finally {
-  await agent.provider.shutdown();
+  // A failed upload is counted below, so it must not hide the results.
+  await agent.provider.shutdown().catch(() => {});
   const count = (test: (result: Result) => boolean) => `${results.filter(test).length} of ${cases.length}`;
   console.log(`\nAttempted:            ${count(() => true)}`);
   console.log(`Verdicts correct:     ${count((r) => r.verdicts)}`);
   console.log(`Fields correct:       ${count((r) => r.fields)}`);
   console.log(`Groundedness scored:  ${count((r) => r.groundedness !== null)}`);
+  console.log(`Failed trace uploads: ${agent.unsentTraces()}`);
+  if (stopped) console.log(`\n${stopped}`);
 }
-if (results.some((result) => result.notes.length)) process.exitCode = 1;
+if (stopped || agent.unsentTraces() || results.some((result) => result.notes.length)) process.exitCode = 1;

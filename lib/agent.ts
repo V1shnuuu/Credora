@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
+import { SpanStatusCode, type Span, type Tracer } from "@opentelemetry/api";
 import { isDate, resolveDate } from "./dates.ts";
 import { all, balance, type ClaimType, type Db, type Invoice, type Source } from "./db.ts";
 import type { Screenshot } from "./image.ts";
@@ -17,6 +17,22 @@ export type ExtractedClaim = {
   amount: number | null;
   date: string | null;
 };
+
+/** Runs one step of the work inside its own span, so a trace shows what went in, what came out and what failed. */
+export function inSpan<T>(tracer: Tracer, name: string, kind: "AGENT" | "CHAIN" | "TOOL", input: string, work: (span: Span) => Promise<T> | T): Promise<T> {
+  return tracer.startActiveSpan(name, async (span) => {
+    try {
+      span.setAttributes({ "gen_ai.span.kind": kind, "input.value": input });
+      return await work(span);
+    } catch (error) {
+      span.recordException(error as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR });
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
+}
 
 type ClaimInput = Omit<ExtractedClaim, "amount" | "date"> & { amount_text: string | null; date_text: string | null };
 
@@ -163,49 +179,48 @@ export async function extractClaims({ client, tracer }: Agent, db: Db, reply: Re
   const owed = invoices.map(({ ref }) => balance(db, ref));
   const listed = JSON.stringify(invoices.map(({ ref, due }, at) => ({ ref, due, balance_rupees: owed[at]! / 100 })));
 
-  return tracer.startActiveSpan("read_reply", async (span) => {
-    try {
-      const claims: ExtractedClaim[] = [];
-      let sawInvoices = false;
-      const runTool = (call: Anthropic.ToolUseBlock): string => {
-        if (call.name === "list_invoices") return listed;
-        if (call.name !== "record_claim") throw new Error(`The model called an unknown tool: ${call.name}`);
-        if (!sawInvoices) throw new Error("The model recorded a claim before it had seen the invoices.");
-        claims.push(checkClaim(call.input as ClaimInput, reply, invoices.map((invoice) => invoice.ref)));
-        return "Recorded.";
-      };
-      const messages: Anthropic.MessageParam[] = [
-        { role: "user", content: describe(reply) },
-      ];
-      for (let turn = 0; turn < 8; turn++) {
-        const response = await client.messages.create({
-          model: "claude-opus-5-6",
-          max_tokens: 16000,
-          output_config: { effort: "medium" },
-          system: SYSTEM,
-          tools: TOOLS,
-          messages,
-        });
-        if (response.stop_reason === "end_turn") {
-          if (!claims.length) throw new Error("The model recorded no claim.");
-          return withoutGuesses(claims, reply, invoices.map(({ ref }, at) => ({ ref, due: owed[at]! })));
-        }
-        if (response.stop_reason !== "tool_use") throw new Error(`The model stopped: ${response.stop_reason}`);
-        const results: Anthropic.ToolResultBlockParam[] = [];
-        for (const block of response.content) {
-          if (block.type !== "tool_use") continue;
-          results.push({ type: "tool_result", tool_use_id: block.id, content: runTool(block) });
-        }
-        sawInvoices ||= response.content.some((block) => block.type === "tool_use" && block.name === "list_invoices");
-        messages.push({ role: "assistant", content: response.content }, { role: "user", content: results });
+  return inSpan(tracer, "read_reply", "AGENT", reply.text, async (span) => {
+    const claims: ExtractedClaim[] = [];
+    let sawInvoices = false;
+    const runTool = (call: Anthropic.ToolUseBlock): string => {
+      if (call.name === "list_invoices") return listed;
+      if (call.name !== "record_claim") throw new Error(`The model called an unknown tool: ${call.name}`);
+      if (!sawInvoices) throw new Error("The model recorded a claim before it had seen the invoices.");
+      claims.push(checkClaim(call.input as ClaimInput, reply, invoices.map((invoice) => invoice.ref)));
+      return "Recorded.";
+    };
+    const messages: Anthropic.MessageParam[] = [
+      { role: "user", content: describe(reply) },
+    ];
+    for (let turn = 0; turn < 8; turn++) {
+      const response = await client.messages.create({
+        model: "claude-opus-5-6",
+        max_tokens: 16000,
+        output_config: { effort: "medium" },
+        system: SYSTEM,
+        tools: TOOLS,
+        messages,
+      });
+      if (response.stop_reason === "end_turn") {
+        if (!claims.length) throw new Error("The model recorded no claim.");
+        const sure = withoutGuesses(claims, reply, invoices.map(({ ref }, at) => ({ ref, due: owed[at]! })));
+        span.setAttribute("output.value", JSON.stringify(sure));
+        return sure;
       }
-      throw new Error("The model did not finish in 8 turns.");
-    } catch (error) {
-      span.recordException(error as Error);
-      span.setStatus({ code: SpanStatusCode.ERROR });
-      throw error;
-    } finally {
-      span.end();
+      if (response.stop_reason !== "tool_use") throw new Error(`The model stopped: ${response.stop_reason}`);
+      const results: Anthropic.ToolResultBlockParam[] = [];
+      for (const block of response.content) {
+        if (block.type !== "tool_use") continue;
+        const content = await inSpan(tracer, block.name, "TOOL", JSON.stringify(block.input), (step) => {
+          const result = runTool(block);
+          step.setAttribute("output.value", result);
+          return result;
+        });
+        results.push({ type: "tool_result", tool_use_id: block.id, content });
+      }
+      sawInvoices ||= response.content.some((block) => block.type === "tool_use" && block.name === "list_invoices");
+      messages.push({ role: "assistant", content: response.content }, { role: "user", content: results });
     }
+    throw new Error("The model did not finish in 8 turns.");
   });
 }
